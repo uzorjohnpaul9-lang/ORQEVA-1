@@ -127,3 +127,28 @@ def decrypt_secret(payload: str, context: dict[str, str]) -> str:
     finally:
         plaintext_dek[:] = b"\0" * len(plaintext_dek)
     return value.decode()
+
+
+def rewrap_secret(payload: str, context: dict[str, str]) -> tuple[str, dict[str, str | None]]:
+    return encrypt_secret(decrypt_secret(payload, context), context)
+
+
+def vault_status(check_key: bool = False) -> dict[str, Any]:
+    provider = (settings.VAULT_PROVIDER or "fernet").strip()
+    status: dict[str, Any] = {
+        "provider": provider,
+        "region": settings.AWS_REGION,
+        "key_id": settings.KMS_KEY_ID if provider == "aws-kms" else None,
+        "configured": provider in ("fernet", "aws-kms"),
+    }
+    if provider != "aws-kms" or not check_key:
+        return status
+    try:
+        key = _get_kms_client().describe_key(KeyId=settings.KMS_KEY_ID)
+        status.update({
+            "kms_reachable": True,
+            "key_arn": (key.get("KeyMetadata") or {}).get("Arn"),
+        })
+    except Exception as exc:
+        status.update({"kms_reachable": False, "error": str(exc)[:200]})
+    return status

@@ -27,6 +27,9 @@ class FakeKMS:
             raise ValueError("context mismatch")
         return {"Plaintext": base64.b64decode(token)}
 
+    def describe_key(self, **kwargs):
+        return {"KeyMetadata": {"Arn": "arn:aws:kms:us-east-1:1:key/test"}}
+
 
 @pytest.fixture
 def fake_kms(monkeypatch):
@@ -83,3 +86,29 @@ def test_connection_secret_fields_decrypts_both_values(fake_kms):
     )
     conn.update({"api_key_encrypted": key, "api_secret_encrypted": secret})
     assert vault_provider.connection_secret_fields(conn) == ("KEY", "SECRET")
+
+
+def test_rewrap_migrates_legacy_secret_to_kms(monkeypatch, fake_kms):
+    context = {
+        "user_id": "u1",
+        "exchange": "kraken",
+        "connection_id": "c1",
+        "field": "api_key",
+        "purpose": "exchange-credential",
+    }
+    monkeypatch.setattr(settings, "VAULT_PROVIDER", "fernet")
+    payload, _ = vault_provider.encrypt_secret("SECRET-123", context)
+    monkeypatch.setattr(settings, "VAULT_PROVIDER", "aws-kms")
+    wrapped, meta = vault_provider.rewrap_secret(payload, context)
+    assert wrapped.startswith(vault_provider.ENVELOPE_PREFIX)
+    assert meta["secret_format"] == vault_provider.ENVELOPE_FORMAT
+    assert vault_provider.decrypt_secret(wrapped, context) == "SECRET-123"
+
+
+def test_vault_status_checks_kms_key(fake_kms):
+    status = vault_provider.vault_status(check_key=True)
+    assert status["provider"] == "aws-kms"
+    assert status["region"] == "us-east-1"
+    assert status["key_id"] == "alias/orqeva-exchange-credentials"
+    assert status["kms_reachable"] is True
+    assert status["key_arn"] == "arn:aws:kms:us-east-1:1:key/test"

@@ -70,6 +70,22 @@ Frontend pages still on demo data: none — `notifications` page and Navbar bell
 - Sentry: `SENTRY_DSN` field in `backend/config.py` + guarded `sentry_sdk.init` in `backend/main.py` (silent no-op without DSN); `sentry-sdk` added to `requirements.backend.txt`.
 - Cleanup: `execution/broker_api.py` deleted (zero references); bare `except:` eliminated repo-wide; compose files pass `TRADING_ENABLED`/`SENTRY_DSN`/`TELEGRAM_*` (incl. admin bot + channel IDs); `requirements.txt` dropped unused alembic + deduped; `.env.example` gained `TRADING_ENABLED`/`ADMIN_SEED_FORCE`; Desktop README drift fixed (Supabase-only DB story, removed db/backup services, 114-test counts).
 
+## Auto-trading Phase 2 - production infrastructure checklist
+
+**Status:** in progress. Phase 1 cash-market routing is deployed; this checklist is the operational hardening needed before live auto-trading is enabled.
+
+- [ ] **AWS KMS activation:** create/verify key `alias/orqeva-exchange-credentials` in `us-east-1`; grant Railway identity `kms:GenerateDataKey`, `kms:Decrypt`, `kms:DescribeKey` scoped to that key with `EncryptionContext` condition `purpose=exchange-credential`.
+- [ ] **Railway vault env:** set `VAULT_PROVIDER=aws-kms`, `AWS_REGION=us-east-1`, `KMS_KEY_ID=alias/orqeva-exchange-credentials`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; do not commit or paste secrets into chat.
+- [ ] **Verify KMS from Railway:** `railway run --service ORQEVA-1 -- python -c "from security.vault_provider import vault_status; print(vault_status(check_key=True))"`; expect `provider=aws-kms`, `kms_reachable=true`, and a `key_arn`.
+- [ ] **Credential migration:** existing Fernet rows remain readable; new writes use `orqeva-kms-v1:` envelopes. Use `security.vault_provider.rewrap_secret()` when rotating a saved credential to KMS and update `secret_format`, `kms_key_arn`, `kms_region`, `secret_fingerprint`, and `last_rotated_at`.
+- [ ] **Windows VPS:** provision Windows Server with Python 3.11 x64 and `bridge/requirements.txt`; install MT5 terminal and IBKR Gateway/TWS; keep both logged in; enable MT5 algorithmic trading.
+- [ ] **Bridges + tunnels:** run MT5 bridge on `127.0.0.1:8100` and IBKR bridge on `127.0.0.1:8101` behind Cloudflare Tunnel; set `MT5_BRIDGE_TOKEN`/`IBKR_BRIDGE_TOKEN` locally and matching Railway `EXNESS_BRIDGE_TOKEN`/`MT5_BRIDGE_TOKEN`/`IBKR_BRIDGE_TOKEN`.
+- [ ] **Railway bridge env:** set `EXNESS_BRIDGE_URL`, `EXNESS_MT5_SERVER`, `MT5_BRIDGE_URL`, `MT5_DEFAULT_SERVER`, `IBKR_BRIDGE_URL`, `IBKR_ACCOUNT_ID`; optional `IBKR_ALLOWED_ACCOUNTS` is enforced on the bridge.
+- [ ] **Validation:** `/api/health` shows `broker_bridge.bridge_available=true`; Exchange -> Test succeeds for one paper MT5 account and one IBKR paper account; one small live-routed order is smoke-tested only after the above checks.
+- [ ] **Monitoring:** alert on bridge down/recovered transitions from `broker_health_service`; confirm in-app and Telegram alerts for both Exness/MT5 and IBKR venues.
+
+User inputs required before activation: AWS credential method/keys (or an OIDC-capable Railway setup), Windows VPS access, Cloudflare tunnel token/hostname, IBKR account id and logged-in gateway session, and MT5 account/login details for validation.
+
 ### Debugging notes (Phase 6)
 - If API calls seem slow (~1.1s) from Python test scripts but instant via curl: it's httpx per-client overhead on this machine, not the server. Measure with `curl.exe -w "%{time_total}"`.
 - Twelve Data throttles hard when credits are exhausted (calls take up to 15s) — the TTL cache is what protects the dashboard; never bypass it.

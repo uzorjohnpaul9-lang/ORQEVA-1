@@ -163,7 +163,7 @@ export default function ExchangesPage() {
               label={selected?.key_label ?? "API Key"}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              minLength={selected?.needs_server ? 1 : 10}
+              minLength={selected?.needs_secret === false || selected?.needs_server ? 1 : 10}
               required
             />
             {selected?.key_hint && <p className="text-xs text-text-muted -mt-2">{selected.key_hint}</p>}
@@ -193,7 +193,12 @@ export default function ExchangesPage() {
             </label>
             {selected?.needs_server && (
               <p className="text-xs text-text-muted -mt-2">
-                Exness: keep this on for a demo MT5 account; turn it off to connect a real one.
+                MT5: keep this on for a demo account; turn it off to connect a real one.
+              </p>
+            )}
+            {selected?.name === "ibkr" && (
+              <p className="text-xs text-text-muted -mt-2">
+                IBKR: enter the operator-managed account id. No IBKR password is stored in ORQEVA.
               </p>
             )}
             {selected?.name === "bybit" && (
@@ -207,7 +212,7 @@ export default function ExchangesPage() {
               </Button>
               <Button type="button" variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
             </div>
-            <p className="text-xs text-text-muted">Keys are encrypted at rest (Fernet) and never shown in full.</p>
+            <p className="text-xs text-text-muted">Keys are encrypted at rest by the credential vault and never shown in full.</p>
           </form>
         </Card>
       )}

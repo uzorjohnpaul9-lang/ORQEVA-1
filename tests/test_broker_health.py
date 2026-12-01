@@ -25,6 +25,13 @@ def test_status_without_checks():
     assert svc.status() == {"checked": False}
 
 
+def test_bridge_hint_is_venue_specific():
+    assert svc._bridge_hint("ibkr") == "IBKR Gateway/TWS bridge"
+    assert svc._bridge_hint("exness") == "MT5 bridge"
+    assert svc._bridge_hint("mt5") == "MT5 bridge"
+    assert svc._bridge_hint(None) == "broker bridge"
+
+
 class _FakeAdapter:
     def __init__(self, results):
         self._results = list(results)
@@ -79,6 +86,8 @@ async def test_check_alerts_on_down_then_recovery(monkeypatch):
     state = svc.status()
     assert state["checked"] is True
     assert state["reachable"] is True
+    assert state["bridge_available"] is True
+    assert state["venues"]["exness:c1"]["available"] is True
     assert state["down_connections"] == 0
 
 

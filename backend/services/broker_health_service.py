@@ -63,15 +63,37 @@ def status() -> dict:
     if not entries:
         return {"checked": False}
     latest = max(entries, key=lambda s: s.get("checked_ts") or 0)
+    venues = {
+        key: {
+            "ok": bool(state.get("ok")),
+            "reachable": bool(state.get("reachable")),
+            "available": bool(state.get("available")),
+            "detail": state.get("detail"),
+            "last_checked": state.get("checked_at"),
+        }
+        for key, state in _state.items()
+        if state.get("reachable") is not None
+    }
     return {
         "checked": True,
         "reachable": all(bool(s.get("reachable")) for s in entries),
+        "bridge_available": all(bool(s.get("available")) for s in entries),
         "mt5_available": all(bool(s.get("mt5_available")) for s in entries),
         "last_checked": latest.get("checked_at"),
         "last_error": latest.get("detail") if not latest.get("ok") else None,
         "checked_connections": len(entries),
         "down_connections": sum(1 for s in entries if not s.get("ok")),
+        "venues": venues,
     }
+
+
+def _bridge_hint(exchange: str | None) -> str:
+    name = (exchange or "").strip().lower()
+    if name == "ibkr":
+        return "IBKR Gateway/TWS bridge"
+    if name in ("exness", "mt5"):
+        return "MT5 bridge"
+    return "broker bridge"
 
 
 def reset() -> None:
@@ -92,8 +114,9 @@ async def _send_alert(db: SupabaseDB, conn: dict, ok: bool, detail: str | None) 
     else:
         title = f"{venue} bridge unreachable - live trading paused"
         reason = html.escape(str(detail or "bridge unreachable"))[:300]
+        hint = _bridge_hint(conn.get("exchange"))
         message = (f"Live auto-trade is paused and live orders are being skipped. "
-                   f"Reason: {reason}. Check the MT5 bridge and tunnel on the VPS.")
+                   f"Reason: {reason}. Check the {hint} and tunnel on the VPS.")
         ntype = "trade_warning"
     try:
         await notification_service.create(db, user["id"], ntype, title, message)
@@ -138,11 +161,13 @@ async def check_and_alert(db: SupabaseDB) -> dict:
         prev = _state.get(key)
         now = time.time()
         ok = bool(result.get("ok"))
+        available = result.get("available", result.get("mt5_available"))
         action = _next_action(prev, ok, now, interval)
         state = {
             "ok": ok,
             "reachable": result.get("reachable"),
-            "mt5_available": result.get("mt5_available"),
+            "available": available,
+            "mt5_available": result.get("mt5_available", available),
             "detail": result.get("detail"),
             "checked_at": now_iso(),
             "checked_ts": now,
