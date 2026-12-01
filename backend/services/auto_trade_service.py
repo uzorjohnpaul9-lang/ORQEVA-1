@@ -280,9 +280,13 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                 await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
                            route=route, reason="live routing requires a paid plan")
                 continue
+            if route == "live" and str(signal.get("data_source") or "live").lower() != "live":
+                await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                           route=route, reason="live routing requires live market data")
+                continue
             conn = None
             if route == "live":
-                conn = await active_connection(db, s["user_id"], market)
+                conn = await active_connection(db, s["user_id"], market, symbol=signal.get("symbol"))
                 if not conn:
                     await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
                                route=route, reason=f"no validated live {market} connection")

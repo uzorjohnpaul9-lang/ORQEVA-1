@@ -103,12 +103,24 @@ class Settings(BaseSettings):
     # Where support tickets are announced (optional). Empty = no email notify.
     SUPPORT_EMAIL: str = os.getenv("SUPPORT_EMAIL", "")
 
+    VAULT_PROVIDER: str = os.getenv("VAULT_PROVIDER", "fernet")
+    AWS_REGION: str = os.getenv("AWS_REGION", "us-east-1")
+    KMS_KEY_ID: str = os.getenv("KMS_KEY_ID", "alias/orqeva-exchange-credentials")
+
     # Exness live routing: the backend calls the self-hosted MT5 bridge (bridge/).
     # Empty URL/token = the Exness adapter reports "not configured" instead of
     # silently failing. Server is only a fallback for bare-login credentials.
     EXNESS_BRIDGE_URL: str = os.getenv("EXNESS_BRIDGE_URL", "")
     EXNESS_BRIDGE_TOKEN: str = os.getenv("EXNESS_BRIDGE_TOKEN", "")
     EXNESS_MT5_SERVER: str = os.getenv("EXNESS_MT5_SERVER", "")
+
+    MT5_BRIDGE_URL: str = os.getenv("MT5_BRIDGE_URL", "")
+    MT5_BRIDGE_TOKEN: str = os.getenv("MT5_BRIDGE_TOKEN", "")
+    MT5_DEFAULT_SERVER: str = os.getenv("MT5_DEFAULT_SERVER", "")
+
+    IBKR_BRIDGE_URL: str = os.getenv("IBKR_BRIDGE_URL", "")
+    IBKR_BRIDGE_TOKEN: str = os.getenv("IBKR_BRIDGE_TOKEN", "")
+    IBKR_ACCOUNT_ID: str = os.getenv("IBKR_ACCOUNT_ID", "")
 
     # Error tracking (optional). Empty = Sentry disabled.
     SENTRY_DSN: str = os.getenv("SENTRY_DSN", "")

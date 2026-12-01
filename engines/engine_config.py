@@ -4,6 +4,30 @@ Engine Configuration - Per-market risk parameters, fee models, and strategy conf
 from dataclasses import dataclass, field
 from typing import List, Dict
 
+GLOBAL_STOCK_EXCHANGES = {
+    "GB": ("LSE", "GBP"), "L": ("LSE", "GBP"),
+    "JP": ("TSEJPY", "JPY"), "T": ("TSEJPY", "JPY"),
+    "DE": ("IBIS", "EUR"), "F": ("IBIS", "EUR"),
+    "FR": ("SBF", "EUR"), "PA": ("SBF", "EUR"),
+    "NL": ("AEB", "EUR"), "AS": ("AEB", "EUR"),
+    "CH": ("SWX", "CHF"), "SW": ("SWX", "CHF"), "S": ("SWX", "CHF"),
+    "IT": ("BORS ITALIANA", "EUR"), "MI": ("BORS ITALIANA", "EUR"),
+    "ES": ("BME", "EUR"), "MC": ("BME", "EUR"),
+    "HK": ("SEHK", "HKD"),
+    "AU": ("ASX", "AUD"), "AX": ("ASX", "AUD"),
+    "CA": ("SMART", "CAD"), "TO": ("SMART", "CAD"), "V": ("SMART", "CAD"),
+    "KS": ("KRX", "KRW"), "TW": ("TSE", "TWD"), "NS": ("NSE", "INR"),
+}
+GLOBAL_STOCK_SUFFIXES = frozenset(GLOBAL_STOCK_EXCHANGES)
+
+
+def is_global_stock_symbol(symbol: str) -> bool:
+    value = (symbol or "").strip().upper().replace(":", ".")
+    if "." not in value:
+        return False
+    suffix = value.rsplit(".", 1)[1]
+    return suffix in GLOBAL_STOCK_SUFFIXES
+
 
 @dataclass
 class EngineRiskParams:
@@ -58,6 +82,12 @@ class StockEngineConfig:
         "TSLA", "META", "JPM", "V", "UNH",
         "XOM", "JNJ", "WMT", "PG", "MA",
         "HD", "CVX", "MRK", "ABBV", "LLY",
+    ])
+    global_symbols: List[str] = field(default_factory=lambda: [
+        "VOD.L", "HSBA.L", "SHEL.L", "SAP.DE", "SIEMENS.DE",
+        "AIR.PA", "ASML.AS", "NESN.SW", "MC.PA", "IBE.MC",
+        "7203.T", "6758.T", "9984.T", "0700.HK", "1299.HK",
+        "BHP.AX", "CSL.AX", "SHOP.TO", "RY.TO", "005930.KS",
     ])
     market_open_hour: int = 9       # EST
     market_close_hour: int = 16     # EST

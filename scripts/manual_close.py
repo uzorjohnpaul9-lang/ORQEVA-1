@@ -59,7 +59,10 @@ async def close_trade(trade_id: str, exit_price: float | None, dry_run: bool) ->
     already_closed = False
     conn = None
     if _live_conn(trade):
-        conn = await order_executor.active_connection(db, trade["user_id"], trade.get("market"))
+        conn = await order_executor.active_connection(
+            db, trade["user_id"], trade.get("market"), symbol=trade.get("symbol"),
+            preferred_exchange=trade.get("exchange") if trade.get("exchange") in ("alpaca", "ibkr") else None,
+        )
         if not conn:
             return {
                 "ok": False,

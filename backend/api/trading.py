@@ -178,7 +178,7 @@ async def _place_order_inner(db: SupabaseDB, user: dict, body: OrderRequest) -> 
                 status_code=422,
                 detail="entry_price is not accepted on the live route - the broker fill price is used",
             )
-        conn = await active_connection(db, user["id"], body.market)
+        conn = await active_connection(db, user["id"], body.market, symbol=body.symbol)
         if not conn:
             raise HTTPException(
                 status_code=403,

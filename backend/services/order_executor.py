@@ -14,6 +14,7 @@ from backend.services import trade_service
 from backend.services import telegram_service
 from backend.services import notification_service as notif_service
 from backend.api.risk import central
+from engines.engine_config import is_global_stock_symbol
 
 
 def protection_placed_requested(protective: str | None, stop_loss: float | None,
@@ -43,25 +44,35 @@ async def live_price(market: str, symbol: str) -> float | None:
         return None
 
 
-async def active_connection(db: SupabaseDB, user_id: str, market: str) -> dict | None:
-    """Newest active connection whose adapter serves this market, or None."""
+def preferred_stock_exchange(symbol: str | None) -> str:
+    return "ibkr" if is_global_stock_symbol(symbol or "") else "alpaca"
+
+
+async def active_connection(db: SupabaseDB, user_id: str, market: str,
+                            symbol: str | None = None,
+                            preferred_exchange: str | None = None) -> dict | None:
+    """Newest active connection that can serve this market and symbol, or None."""
     conns = await db.fetch_all(
         EXCHANGE_CONNECTIONS,
         where={"user_id": user_id, "is_active": True},
         order="connected_at.desc",
     )
+    wanted = preferred_exchange
+    if not wanted and market == "stock" and symbol:
+        wanted = preferred_stock_exchange(symbol)
     for conn in conns:
         adapter = get_adapter(conn.get("exchange"))
-        if adapter and market in adapter.markets:
-            return conn
+        if not adapter or market not in adapter.markets:
+            continue
+        if wanted and conn.get("exchange") != wanted:
+            continue
+        return conn
     return None
 
 
 def creds(conn: dict) -> tuple[str, str]:
-    from backend.api.exchanges import security
-    api_key = security.decrypt_data(conn["api_key_encrypted"])
-    api_secret = security.decrypt_data(conn["api_secret_encrypted"]) if conn.get("api_secret_encrypted") else ""
-    return api_key, api_secret
+    from security.vault_provider import connection_secret_fields
+    return connection_secret_fields(conn)
 
 
 _ACCOUNT_CACHE_TTL = float(os.getenv("BROKER_ACCOUNT_CACHE_SECONDS", "30"))
@@ -136,7 +147,10 @@ async def route_close(db: SupabaseDB, user: dict, trade: dict) -> str | None:
     """Close a live-routed position at its broker. Returns error detail or None."""
     if trade.get("exchange") in (None, "", "paper"):
         return None
-    conn = await active_connection(db, user["id"], trade.get("market"))
+    conn = await active_connection(
+        db, user["id"], trade.get("market"), symbol=trade.get("symbol"),
+        preferred_exchange=trade.get("exchange") if trade.get("exchange") in ("alpaca", "ibkr") else None,
+    )
     if not conn:
         return f"live trade but no active {trade.get('exchange')} connection - close manually at broker"
     result = await _broker_close(conn, trade)
@@ -173,7 +187,10 @@ async def close_signal_trades(db: SupabaseDB, signal_id: str, exit_price: float 
         user_id = trade.get("user_id")
         is_live = trade.get("exchange") not in (None, "", "paper")
         if is_live:
-            conn = await active_connection(db, user_id, trade.get("market"))
+            conn = await active_connection(
+                db, user_id, trade.get("market"), symbol=trade.get("symbol"),
+                preferred_exchange=trade.get("exchange") if trade.get("exchange") in ("alpaca", "ibkr") else None,
+            )
             if not conn:
                 failed.append(f"{trade.get('symbol')}: no active connection")
                 continue

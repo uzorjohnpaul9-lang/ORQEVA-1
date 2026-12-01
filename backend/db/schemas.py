@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 
 # ── Auth ──
@@ -147,9 +147,15 @@ class PreferencesUpdate(BaseModel):
 # ── Exchange Connections ──
 class ExchangeConnect(BaseModel):
     exchange: str = Field(..., min_length=3, max_length=20)
-    api_key: str = Field(..., min_length=10)
+    api_key: str = Field(..., min_length=1)
     api_secret: str | None = Field(None, max_length=5000)
     is_paper: bool = True
+
+    @model_validator(mode="after")
+    def _validate_key_length(self):
+        if self.exchange != "ibkr" and len(self.api_key) < 10:
+            raise ValueError("api_key must be at least 10 characters")
+        return self
 
 
 class ExchangeResponse(BaseModel):

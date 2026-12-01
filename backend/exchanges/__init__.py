@@ -15,6 +15,8 @@ from backend.exchanges.kraken_adapter import KrakenAdapter
 from backend.exchanges.oanda_adapter import OandaAdapter
 from backend.exchanges.coinbase_adapter import CoinbaseAdapter
 from backend.exchanges.exness_adapter import ExnessAdapter
+from backend.exchanges.mt5_adapter import GenericMT5Adapter
+from backend.exchanges.ibkr_adapter import IBKRAdapter
 from backend.exchanges.bybit_adapter import BybitAdapter
 
 _REGISTRY: dict[str, BaseAdapter] = {}
@@ -25,7 +27,7 @@ def register(adapter: BaseAdapter) -> None:
 
 
 for _cls in (AlpacaAdapter, BinanceUSAdapter, KrakenAdapter, OandaAdapter,
-             CoinbaseAdapter, ExnessAdapter, BybitAdapter):
+             CoinbaseAdapter, ExnessAdapter, GenericMT5Adapter, IBKRAdapter, BybitAdapter):
     register(_cls())
 
 

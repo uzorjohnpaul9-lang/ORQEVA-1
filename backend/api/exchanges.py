@@ -10,6 +10,11 @@ from backend.db.schemas import ExchangeConnect
 from backend.exchanges import get_adapter, supported
 from backend.middleware.rate_limiter import check_rate_limit
 from security.security_manager import SecurityManager
+from security.vault_provider import (
+    connection_secret_fields,
+    credential_context,
+    encrypt_secret,
+)
 
 router = APIRouter(prefix="/api/exchanges", tags=["exchanges"])
 
@@ -29,7 +34,7 @@ def _view(conn: dict) -> dict:
         "markets": adapter.markets if adapter else [],
         "is_paper": conn.get("is_paper"),
         "is_active": conn.get("is_active"),
-        "key_masked": _mask(security.decrypt_data(conn["api_key_encrypted"])),
+        "key_masked": conn.get("key_masked") or "...",
         "connected_at": conn.get("connected_at"),
         "last_checked": conn.get("last_checked"),
     }
@@ -86,7 +91,6 @@ async def connect(
     adapter = get_adapter(body.exchange)
     if not adapter:
         raise HTTPException(status_code=422, detail="unsupported exchange")
-    # One connection per exchange per user
     existing = await db.fetch_one(
         EXCHANGE_CONNECTIONS,
         {"user_id": user["id"], "exchange": body.exchange},
@@ -95,15 +99,29 @@ async def connect(
     if existing:
         raise HTTPException(status_code=409, detail=f"{body.exchange} already connected - disconnect first")
 
-    # Validate credentials before persisting (network failures do not block saving)
     validation = await asyncio.to_thread(adapter.validate, body.api_key, body.api_secret or "", body.is_paper)
 
+    conn_id = gen_uuid()
+    base = {"id": conn_id, "user_id": user["id"], "exchange": body.exchange}
+    api_encrypted, api_meta = encrypt_secret(body.api_key, credential_context(base, "api_key"))
+    secret_encrypted, secret_meta = encrypt_secret(
+        body.api_secret or "", credential_context(base, "api_secret")
+    )
+    meta = api_meta
+    if secret_meta.get("secret_format") == "kms-envelope-v1":
+        meta = secret_meta
     conn = await db.insert(EXCHANGE_CONNECTIONS, {
-        "id": gen_uuid(),
+        "id": conn_id,
         "user_id": user["id"],
         "exchange": body.exchange,
-        "api_key_encrypted": security.encrypt_data(body.api_key),
-        "api_secret_encrypted": security.encrypt_data(body.api_secret or ""),
+        "api_key_encrypted": api_encrypted,
+        "api_secret_encrypted": secret_encrypted,
+        "secret_format": meta.get("secret_format") or "fernet",
+        "kms_key_arn": meta.get("kms_key_arn"),
+        "kms_region": meta.get("kms_region"),
+        "secret_fingerprint": api_meta.get("secret_fingerprint"),
+        "key_masked": _mask(body.api_key),
+        "last_rotated_at": meta.get("last_rotated_at"),
         "is_paper": body.is_paper,
         "is_active": bool(validation.get("ok")),
         "connected_at": now_iso(),
@@ -137,9 +155,7 @@ async def test_connection(
     if not adapter:
         raise HTTPException(status_code=500, detail=f"no adapter for '{conn.get('exchange')}'")
 
-    api_key = security.decrypt_data(conn["api_key_encrypted"])
-    api_secret = security.decrypt_data(conn["api_secret_encrypted"])
-
+    api_key, api_secret = connection_secret_fields(conn)
     result = await asyncio.to_thread(adapter.validate, api_key, api_secret, conn.get("is_paper"))
 
     await db.update(
@@ -165,9 +181,7 @@ async def account_snapshot(
     if not adapter:
         raise HTTPException(status_code=500, detail=f"no adapter for '{conn.get('exchange')}'")
 
-    api_key = security.decrypt_data(conn["api_key_encrypted"])
-    api_secret = security.decrypt_data(conn["api_secret_encrypted"])
-
+    api_key, api_secret = connection_secret_fields(conn)
     try:
         snapshot = await asyncio.to_thread(adapter.account, api_key, api_secret, conn.get("is_paper"))
     except Exception as e:

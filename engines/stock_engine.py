@@ -3,14 +3,16 @@ Stock Engine - US equities via Alpaca API.
 Market hours: 9AM-4PM EST, weekdays only.
 """
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 import logging
 
 import requests
 
 from .base_engine import BaseEngine, Signal
-from .engine_config import StockEngineConfig, EngineRiskParams, IndicatorConfig
+from .engine_config import (
+    StockEngineConfig, EngineRiskParams, IndicatorConfig, is_global_stock_symbol,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,34 @@ MARKET_HOLIDAYS = {
     (1, 1), (1, 20), (2, 17), (4, 21), (5, 26),
     (6, 19), (7, 4), (9, 1), (11, 27), (12, 25),
 }
+
+_GLOBAL_SESSION_MINUTES = {
+    "GB": (8 * 60, 16 * 60 + 30), "L": (8 * 60, 16 * 60 + 30),
+    "DE": (7 * 60, 15 * 60 + 30), "F": (7 * 60, 15 * 60 + 30),
+    "FR": (7 * 60, 15 * 60 + 30), "PA": (7 * 60, 15 * 60 + 30),
+    "NL": (7 * 60, 15 * 60 + 30), "AS": (7 * 60, 15 * 60 + 30),
+    "CH": (7 * 60, 15 * 60 + 30), "SW": (7 * 60, 15 * 60 + 30), "S": (7 * 60, 15 * 60 + 30),
+    "IT": (7 * 60, 15 * 60 + 30), "MI": (7 * 60, 15 * 60 + 30),
+    "ES": (7 * 60, 15 * 60 + 30), "MC": (7 * 60, 15 * 60 + 30),
+    "HK": (1 * 60 + 30, 8 * 60),
+    "JP": (0, 6 * 60), "T": (0, 6 * 60),
+    "CA": (14 * 60 + 30, 20 * 60), "TO": (14 * 60 + 30, 20 * 60), "V": (14 * 60 + 30, 20 * 60),
+    "KS": (0, 6 * 60), "TW": (1 * 60, 7 * 60), "NS": (3 * 60 + 45, 10 * 60),
+}
+
+
+def _global_session_open(symbol: str) -> bool:
+    value = (symbol or "").strip().upper().replace(":", ".")
+    suffix = value.rsplit(".", 1)[1] if "." in value else ""
+    now = datetime.now(timezone.utc)
+    weekday = now.weekday()
+    minutes = now.hour * 60 + now.minute
+    if suffix in ("AU", "AX"):
+        return (weekday < 5 and minutes >= 23 * 60) or (weekday <= 5 and minutes < 5 * 60)
+    window = _GLOBAL_SESSION_MINUTES.get(suffix)
+    if not window or weekday >= 5:
+        return False
+    return window[0] <= minutes < window[1]
 
 
 class StockEngine(BaseEngine):
@@ -61,27 +91,38 @@ class StockEngine(BaseEngine):
         return self._config.indicators
 
     def get_symbols(self) -> List[str]:
-        return self._config.symbols
+        us_raw = os.getenv("STOCK_SYMBOLS", "")
+        global_raw = os.getenv("STOCK_GLOBAL_SYMBOLS", "")
+        us = ([s.strip().upper() for s in us_raw.split(",") if s.strip()]
+              if us_raw else list(self._config.symbols))
+        global_syms = ([s.strip().upper() for s in global_raw.split(",") if s.strip()]
+                       if global_raw else list(self._config.global_symbols))
+        seen = set()
+        result = []
+        for sym in us + global_syms:
+            if sym not in seen:
+                seen.add(sym)
+                result.append(sym)
+        return result
 
-    def is_market_hours(self) -> bool:
-        """US stock market: 9:30AM-4PM EST, weekdays, excluding holidays."""
+    def is_market_hours(self, symbol: Optional[str] = None) -> bool:
+        if symbol and is_global_stock_symbol(symbol):
+            return _global_session_open(symbol)
         now = datetime.now()
-        # Weekend check
-        if now.weekday() >= 5:
-            return False
-        # Holiday check
-        if (now.month, now.day) in MARKET_HOLIDAYS:
-            return False
-        # Time check (EST approximation: UTC-5)
-        hour = now.hour
-        # Simple approximation: 9:30-16:00
-        if hour < self._config.market_open_hour or hour >= self._config.market_close_hour:
-            return False
-        return True
+        us_open = (
+            now.weekday() < 5
+            and (now.month, now.day) not in MARKET_HOLIDAYS
+            and self._config.market_open_hour <= now.hour < self._config.market_close_hour
+        )
+        if symbol or us_open:
+            return us_open
+        return any(_global_session_open(s) for s in self._config.global_symbols)
 
     def fetch_prices(self, symbol: str, lookback: int = 40) -> List[float]:
         """Fetch daily closing prices from Alpaca, then keyless tradFI, then Twelve Data."""
-        if self._data_client:
+        if not self.is_market_hours(symbol):
+            return []
+        if self._data_client and not is_global_stock_symbol(symbol):
             try:
                 from alpaca.data.requests import StockBarsRequest
                 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
