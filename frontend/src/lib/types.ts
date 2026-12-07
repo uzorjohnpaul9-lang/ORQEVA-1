@@ -187,6 +187,52 @@ export interface PortfolioPerformance {
   allocation: AllocationSlice[];
 }
 
+export interface BrokerAccount {
+  connection_id: string;
+  exchange: string;
+  account_id: string | null;
+  currency: string;
+  environment: string | null;
+  is_paper: boolean;
+  balance: number | null;
+  equity: number | null;
+  unrealized_pl: number | null;
+  margin_free: number | null;
+  leverage: number | null;
+  open_positions: number | null;
+  captured_at: string;
+  tracked_pnl: number | null;
+  is_stale: boolean;
+}
+
+export interface BrokerAccountTotals {
+  accounts: number;
+  currency: string;
+  equity: number;
+  balance: number;
+  unrealized_pl: number;
+  tracked_pnl: number;
+  open_positions: number;
+}
+
+export interface BrokerAccountsOverview {
+  accounts: BrokerAccount[];
+  totals: BrokerAccountTotals;
+  refresh?: { checked: number; captured: number; skipped: number };
+}
+
+export interface BrokerAccountPoint {
+  captured_at: string;
+  balance: number | null;
+  equity: number | null;
+  unrealized_pl: number | null;
+}
+
+export interface BrokerAccountHistory {
+  connection_id: string;
+  points: BrokerAccountPoint[];
+}
+
 export interface Notification {
   id: string;
   type: string;
@@ -245,6 +291,7 @@ export interface AutoTradeSettings {
   per_trade_risk_pct: number;
   min_confidence: number;
   terms: string[];
+  symbols: string[];
   updated_at?: string | null;
 }
 

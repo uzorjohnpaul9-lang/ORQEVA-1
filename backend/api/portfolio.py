@@ -6,7 +6,7 @@ from backend.db.database import get_db
 from backend.db.schemas import TradeResponse
 from backend.db.supabase import SupabaseDB
 from backend.auth import get_current_user
-from backend.services import trade_service, market_service
+from backend.services import account_snapshot_service, trade_service, market_service
 from backend.middleware.rate_limiter import check_rate_limit
 
 router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
@@ -125,3 +125,40 @@ async def performance(
 ):
     check_rate_limit(user["id"], user.get("tier", "free"))
     return await trade_service.get_performance(db, user["id"], is_demo=is_demo)
+
+
+@router.get("/accounts")
+async def broker_accounts(
+    db: SupabaseDB = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Latest snapshot per connected broker plus live-account totals."""
+    check_rate_limit(user["id"], user.get("tier", "free"))
+    return await account_snapshot_service.account_overview(db, user["id"])
+
+
+@router.get("/accounts/history")
+async def broker_account_history(
+    connection_id: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(200, ge=2, le=1000),
+    db: SupabaseDB = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    check_rate_limit(user["id"], user.get("tier", "free"))
+    return await account_snapshot_service.account_history(
+        db, user["id"], connection_id, limit=limit
+    )
+
+
+@router.post("/accounts/refresh")
+async def refresh_broker_accounts(
+    db: SupabaseDB = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Force a fresh read from every connected broker, then return the overview."""
+    check_rate_limit(user["id"], user.get("tier", "free"))
+    refresh = await account_snapshot_service.refresh_all(
+        db, user_id=user["id"], force=True, live_only=False
+    )
+    overview = await account_snapshot_service.account_overview(db, user["id"])
+    return {**overview, "refresh": refresh}

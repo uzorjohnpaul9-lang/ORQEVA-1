@@ -195,6 +195,12 @@ async def run_scheduled_scan() -> dict:
         alerts = await check_event_alerts(db)
         out = await engine_service.run_scan(db, cooldown_hours=_cooldown_hours())
         try:
+            # Snapshot after the scan so a slow/dead broker cannot delay signals.
+            from backend.services import account_snapshot_service
+            account_snapshots = await account_snapshot_service.refresh_all(db)
+        except Exception:  # pragma: no cover - defensive
+            account_snapshots = {}
+        try:
             # Phase J: release latency-deferred channel posts / per-user alerts.
             from backend.services import telegram_service
             deferred = await telegram_service.flush_deferred(db)
@@ -257,6 +263,7 @@ async def run_scheduled_scan() -> dict:
         summary["resolved"] = resolved
         summary["trades_reconciled"] = reconciled
         summary["broker_health"] = broker_health
+        summary["account_snapshots"] = account_snapshots
         summary["event_alerts"] = alerts
         summary["deferred_alerts"] = deferred
         summary["weekly_digest"] = digest

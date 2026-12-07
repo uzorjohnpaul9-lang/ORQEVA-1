@@ -4,10 +4,14 @@ from unittest.mock import patch
 
 from backend.services import risk_service
 from backend.services import order_executor
+from backend.db.schemas import AutoTradeSettings
 from backend.services.auto_trade_service import (
     _log_once,
     _size_trade,
+    normalize_symbols,
     reset_log_throttle,
+    symbol_allowed,
+    update_settings,
 )
 from backend.services.order_executor import _already_closed
 
@@ -127,6 +131,69 @@ class TestLogThrottle(unittest.TestCase):
     def test_placed_is_never_throttled(self):
         self.assertTrue(_log_once("u1", "placed", "ok"))
         self.assertTrue(_log_once("u1", "placed", "ok"))
+
+
+class TestSymbolAllowlist(unittest.TestCase):
+    def test_empty_allowlist_allows_every_symbol(self):
+        self.assertTrue(symbol_allowed("EUR/USD", []))
+        self.assertTrue(symbol_allowed("BTC/USD", normalize_symbols(None)))
+
+    def test_slash_and_case_are_normalized(self):
+        allowed = normalize_symbols(["eurusd"])
+        self.assertEqual(allowed, ["EURUSD"])
+        self.assertTrue(symbol_allowed("EUR/USD", allowed))
+
+    def test_duplicate_spellings_are_collapsed(self):
+        self.assertEqual(
+            normalize_symbols(["EUR/USD", "eurusd", " EUR-USD "]),
+            ["EUR/USD"],
+        )
+
+    def test_non_allowlisted_symbol_is_rejected(self):
+        self.assertFalse(symbol_allowed("GBP/USD", normalize_symbols(["EUR/USD"])))
+
+
+class _SettingsDB:
+    def __init__(self, unavailable=()):
+        self.unavailable = set(unavailable)
+        self.current = {
+            "id": "s1", "user_id": "u1", "enabled": False, "route": "paper",
+            "markets": ["forex"], "per_trade_risk_pct": 1.0,
+            "min_confidence": 0.0, "terms": [], "symbols": [],
+        }
+        self.attempts = []
+
+    async def fetch_one(self, table, filters):
+        return dict(self.current)
+
+    async def update(self, table, changes, where=None):
+        self.attempts.append(set(changes))
+        if self.unavailable & set(changes):
+            raise RuntimeError("column does not exist")
+        self.current.update(changes)
+        return [dict(self.current)]
+
+
+class TestSettingsFallbacks(unittest.TestCase):
+    def test_symbols_save_when_terms_column_is_missing(self):
+        db = _SettingsDB(unavailable={"terms"})
+        data = AutoTradeSettings(
+            enabled=True, route="live", markets=["forex"],
+            symbols=["EUR/USD"], terms=["medium"],
+        )
+        updated = asyncio.run(update_settings(db, "u1", data))
+        self.assertEqual(updated["symbols"], ["EUR/USD"])
+        self.assertEqual(db.current["symbols"], ["EUR/USD"])
+
+    def test_terms_save_when_symbols_column_is_missing(self):
+        db = _SettingsDB(unavailable={"symbols"})
+        data = AutoTradeSettings(
+            enabled=True, route="live", markets=["forex"],
+            symbols=["EUR/USD"], terms=["medium"],
+        )
+        updated = asyncio.run(update_settings(db, "u1", data))
+        self.assertEqual(updated["terms"], ["medium"])
+        self.assertEqual(db.current["terms"], ["medium"])
 
 
 class TestAlreadyClosed(unittest.TestCase):

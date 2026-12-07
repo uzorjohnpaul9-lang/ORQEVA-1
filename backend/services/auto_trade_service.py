@@ -9,6 +9,7 @@ route (live needs a validated connection, never silent paper fallback) ->
 user risk pre-check -> central engine gate -> risk-per-trade sizing -> place -> ledger.
 """
 import asyncio
+import json
 import math
 import os
 import time
@@ -41,6 +42,48 @@ _TIER_RANK = {"free": 0, "premium": 1, "vip": 2}
 _LIVE_MIN_TIER_RANK = 1
 
 MARKETS = ["stock", "forex", "crypto", "commodity"]
+
+
+def _as_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            return parsed
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return []
+
+
+def _symbol_key(symbol: str | None) -> str:
+    return "".join(ch for ch in (symbol or "").upper() if ch not in "/- ")
+
+
+def normalize_symbols(values) -> list[str]:
+    """Canonical, de-duplicated allowlist entries (uppercase tickers)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in _as_list(values):
+        symbol = str(value or "").strip().upper()
+        key = _symbol_key(symbol)
+        if not symbol or not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(symbol)
+        if len(out) >= 200:
+            break
+    return out
+
+
+def symbol_allowed(signal_symbol: str | None, allowed: list[str]) -> bool:
+    """True when the allowlist is empty or contains the signal's symbol."""
+    allowed_keys = {_symbol_key(s) for s in allowed}
+    if not allowed_keys:
+        return True
+    return _symbol_key(signal_symbol) in allowed_keys
 
 # Rejection/error spam: a scan can emit thousands of rows with the same reason.
 # Log the first occurrence per (user, status, reason) per window and suppress
@@ -86,21 +129,25 @@ async def get_or_create_settings(db: SupabaseDB, user_id: str) -> dict:
             "per_trade_risk_pct": defaults["per_trade_risk_pct"],
             "min_confidence": defaults["min_confidence"],
             "terms": defaults["terms"],
+            "symbols": defaults["symbols"],
             "created_at": now_iso(),
             "updated_at": now_iso(),
         }
-        try:
-            settings = await db.insert(AUTO_TRADE_SETTINGS, row)
-            return settings
-        except Exception:
-            legacy = {k: v for k, v in row.items() if k != "terms"}
+        attempts = [
+            row,
+            {k: v for k, v in row.items() if k != "symbols"},
+            {k: v for k, v in row.items() if k != "terms"},
+            {k: v for k, v in row.items() if k not in ("symbols", "terms")},
+        ]
+        for attempt in attempts:
             try:
-                return await db.insert(AUTO_TRADE_SETTINGS, legacy)
+                return await db.insert(AUTO_TRADE_SETTINGS, attempt)
             except Exception:
-                winner = await db.fetch_one(AUTO_TRADE_SETTINGS, {"user_id": user_id})
-                if winner:
-                    return winner
-                return {**defaults, "user_id": user_id}
+                continue
+        winner = await db.fetch_one(AUTO_TRADE_SETTINGS, {"user_id": user_id})
+        if winner:
+            return winner
+        return {**defaults, "user_id": user_id}
     except Exception:
         winner = await db.fetch_one(AUTO_TRADE_SETTINGS, {"user_id": user_id})
         if winner:
@@ -119,31 +166,27 @@ async def update_settings(db: SupabaseDB, user_id: str, data: AutoTradeSettings)
         "per_trade_risk_pct": data.per_trade_risk_pct,
         "min_confidence": data.min_confidence,
         "terms": terms,
+        "symbols": normalize_symbols(data.symbols),
         "updated_at": now_iso(),
     }
-    try:
-        updated = await db.update(AUTO_TRADE_SETTINGS, changes, where={"user_id": user_id})
-        if updated:
-            return updated[0]
-    except Exception:
-        legacy = {k: v for k, v in changes.items() if k != "terms"}
+    attempts = [
+        changes,
+        {k: v for k, v in changes.items() if k != "symbols"},
+        {k: v for k, v in changes.items() if k != "terms"},
+        {k: v for k, v in changes.items() if k not in ("symbols", "terms")},
+    ]
+    for attempt in attempts:
         try:
-            updated = await db.update(AUTO_TRADE_SETTINGS, legacy, where={"user_id": user_id})
+            updated = await db.update(AUTO_TRADE_SETTINGS, attempt, where={"user_id": user_id})
             if updated:
                 return updated[0]
         except Exception:
-            pass
+            continue
     return {**current, **changes}
 
 
 def _view_settings(s: dict) -> dict:
-    markets = s.get("markets") or MARKETS
-    if not isinstance(markets, list):
-        try:
-            import json
-            markets = json.loads(markets) or MARKETS
-        except Exception:
-            markets = MARKETS
+    markets = _as_list(s.get("markets")) or MARKETS
     return {
         "enabled": bool(s.get("enabled")),
         "route": s.get("route") or "paper",
@@ -151,6 +194,7 @@ def _view_settings(s: dict) -> dict:
         "per_trade_risk_pct": float(s.get("per_trade_risk_pct") or 1.0),
         "min_confidence": float(s.get("min_confidence") or 0.0),
         "terms": signal_terms.normalize_terms(s.get("terms")),
+        "symbols": normalize_symbols(s.get("symbols")),
         "updated_at": s.get("updated_at"),
     }
 
@@ -256,6 +300,10 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
             term = signal_terms.normalize_term(signal.get("term"))
             allowed_terms = signal_terms.normalize_terms(s.get("terms"))
             if allowed_terms and term not in allowed_terms:
+                continue
+
+            allowed_symbols = normalize_symbols(s.get("symbols"))
+            if not symbol_allowed(signal.get("symbol"), allowed_symbols):
                 continue
 
             # Dedupe: a prior scan that placed/skipped/rejected this signal is authoritative.

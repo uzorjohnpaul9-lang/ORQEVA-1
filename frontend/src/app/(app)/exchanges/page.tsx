@@ -9,6 +9,7 @@ import { Select } from "@/components/ui/Select";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Stagger, StaggerItem } from "@/components/motion/Reveal";
+import type { BrokerAccountsOverview } from "@/lib/types";
 
 interface ExchangeConn {
   id: string;
@@ -35,9 +36,32 @@ interface AdapterMeta {
   server_hint?: string | null;
 }
 
+function formatAmount(value: number, currency: string) {
+  if (!currency || currency === "MIXED") {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}${currency === "MIXED" ? " (mixed currencies)" : ""}`;
+  }
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+  }
+}
+
 export default function ExchangesPage() {
   const { token } = useAuth();
   const [conns, setConns] = useState<ExchangeConn[] | null>(null);
+  const [accounts, setAccounts] = useState<BrokerAccountsOverview | null>(null);
   const [adapters, setAdapters] = useState<AdapterMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -55,7 +79,12 @@ export default function ExchangesPage() {
   const refresh = useCallback(async () => {
     if (!token) return;
     try {
-      setConns(await api<ExchangeConn[]>("/api/exchanges", { token }));
+      const [list, accountOverview] = await Promise.all([
+        api<ExchangeConn[]>("/api/exchanges", { token }),
+        api<BrokerAccountsOverview>("/api/portfolio/accounts", { token }).catch(() => null),
+      ]);
+      setConns(list);
+      setAccounts(accountOverview);
       setError(null);
     } catch {
       setError("Could not load exchange connections");
@@ -95,6 +124,10 @@ export default function ExchangesPage() {
       setApiSecret("");
       setServer("");
       await refresh();
+      api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+        method: "POST",
+        token,
+      }).then(setAccounts).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Connect failed");
     } finally {
@@ -122,6 +155,12 @@ export default function ExchangesPage() {
       const res = await api<{ ok: boolean; detail: string }>(`/api/exchanges/${id}/test`, { method: "POST", token });
       setNotice(res.ok ? `Connection OK: ${res.detail}` : `Test failed: ${res.detail}`);
       await refresh();
+      if (res.ok) {
+        api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+          method: "POST",
+          token,
+        }).then(setAccounts).catch(() => {});
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Test failed");
     } finally {
@@ -229,6 +268,7 @@ export default function ExchangesPage() {
         <Stagger className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {conns.map((conn) => {
             const adapter = adapters.find((a) => a.name === conn.exchange);
+            const snapshot = accounts?.accounts.find((a) => a.connection_id === conn.id);
             const label = conn.display_name ?? adapter?.display_name ?? (conn.exchange as string).charAt(0).toUpperCase() + (conn.exchange as string).slice(1);
             const type = (adapter?.markets ?? []).join("/") || "-";
             return (
@@ -257,6 +297,32 @@ export default function ExchangesPage() {
                     <span className="text-text-muted">Last checked</span>
                     <span>{conn.last_checked ? new Date(conn.last_checked).toLocaleString() : "never"}</span>
                   </div>
+                  {snapshot && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-text-muted">Equity / Balance</span>
+                        <span className="font-mono">
+                          {snapshot.equity === null ? "-" : formatAmount(snapshot.equity, snapshot.currency)}
+                          {" / "}
+                          {snapshot.balance === null ? "-" : formatAmount(snapshot.balance, snapshot.currency)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-text-muted">Unrealized P&L</span>
+                        <span className={`font-mono ${(snapshot.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                          {snapshot.unrealized_pl === null
+                            ? "-"
+                            : `${snapshot.unrealized_pl >= 0 ? "+" : "-"}${formatAmount(Math.abs(snapshot.unrealized_pl), snapshot.currency)}`}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-text-muted">Snapshot</span>
+                        <span className={snapshot.is_stale ? "text-yellow" : ""}>
+                          {new Date(snapshot.captured_at).toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="mt-4 flex gap-2">

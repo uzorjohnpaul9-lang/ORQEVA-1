@@ -129,6 +129,15 @@ same and leave the server field empty.
 - Route **live** + Exness connection => orders are sent to the MT5 account.
 - Route **paper** (or a plan below the live-routing tier) => orders stay in the
   ORQEVA paper ledger; Exness is never contacted.
+- The Automation page can connect MT5 inline. The optional symbol allowlist is
+  enforced before sizing: an empty list means every pair in the enabled
+  markets; otherwise only the configured pairs are auto-traded.
+- The scheduler stores equity, balance, unrealized P&L and open-position counts
+  in `broker_account_snapshots` on each scan tick (default every 15 minutes; a
+  connection is re-read at most once per `ACCOUNT_SNAPSHOT_INTERVAL_SECONDS`)
+  and is capped per tick so the shared bridge is not monopolised. The Portfolio
+  page shows the latest snapshot per connection plus the account equity curve.
+  `POST /api/portfolio/accounts/refresh` forces a fresh read.
 - Order size is converted from ORQEVA base-asset units into MT5 lots using the
   symbol's `trade_contract_size`, floored to `volume_step`. If the result is
   below the broker minimum the order is rejected with a clear message instead of
@@ -171,6 +180,14 @@ The local trade is only marked closed after the broker confirms the close.
 - One MT5 terminal can be logged into one account at a time. The bridge
   serialises requests and logs in per call, so concurrent users queue behind a
   single lock; expect 1-3 s per order while the market is open.
+- **Multi-user capacity:** the current phase uses one shared bridge. Every
+  order, close, validation and account snapshot logs in and out under that
+  single lock, so throughput is bounded and one slow broker call delays the
+  queue. This is suitable for a small number of live accounts. For scale or
+  stronger isolation, run one bridge + MT5 terminal + tunnel per broker account
+  (or a pool keyed by login/server) and route each `exchange_connections` row to
+  its own bridge URL. Keep `ACCOUNT_SNAPSHOT_MAX_PER_TICK` and the scheduler
+  cadence in mind as the number of connected accounts grows.
 - The VPS must stay online. If the bridge is down, live orders are skipped
   (`could not read live account equity`) and the scheduler alerts the affected
   user in-app / on Telegram when the bridge goes down and when it recovers.

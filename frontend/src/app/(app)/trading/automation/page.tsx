@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -9,7 +9,12 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { AutoTradeLogEntry, AutoTradeSettings } from "@/lib/types";
+import { INSTRUMENTS } from "@/lib/instruments";
+import type {
+  AutoTradeLogEntry,
+  AutoTradeSettings,
+  BrokerAccountsOverview,
+} from "@/lib/types";
 
 const MARKET_CHIPS = [
   { market: "forex", label: "Forex", tier: "Free" },
@@ -46,28 +51,101 @@ interface HealthPayload {
   broker_bridge?: BridgeStatus;
 }
 
+interface ExchangeConn {
+  id: string;
+  exchange: string;
+  is_paper: boolean;
+  is_active: boolean;
+}
+
+interface AdapterMeta {
+  name: string;
+  display_name: string;
+  markets: string[];
+  needs_server?: boolean;
+  key_label?: string;
+  key_hint?: string | null;
+  secret_label?: string;
+  server_label?: string;
+  server_hint?: string | null;
+}
+
+function pairKey(symbol: string) {
+  return symbol.toUpperCase().replace(/[/\s-]/g, "");
+}
+
+function money(value: number | null | undefined, currency = "USD") {
+  if (value === null || value === undefined) return "-";
+  if (!currency || currency === "MIXED") {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}${currency === "MIXED" ? " (mixed currencies)" : ""}`;
+  }
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+  }
+}
+
 export default function AutoTradePage() {
   const { token, user } = useAuth();
   const canGoLive = ["premium", "vip"].includes((user?.tier || "free").toLowerCase());
   const [settings, setSettings] = useState<AutoTradeSettings | null>(null);
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
   const [log, setLog] = useState<AutoTradeLogEntry[]>([]);
+  const [accounts, setAccounts] = useState<BrokerAccountsOverview | null>(null);
+  const [connections, setConnections] = useState<ExchangeConn[]>([]);
+  const [adapters, setAdapters] = useState<AdapterMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pairQuery, setPairQuery] = useState("");
+  const [mt5Broker, setMt5Broker] = useState("");
+  const [mt5Account, setMt5Account] = useState("");
+  const [mt5Server, setMt5Server] = useState("");
+  const [mt5Password, setMt5Password] = useState("");
+  const [mt5Paper, setMt5Paper] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectNotice, setConnectNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!token) return;
     try {
-      const [s, l, h] = await Promise.all([
+      const [s, l, h, acc, conns, meta] = await Promise.all([
         api<AutoTradeSettings>("/api/auto-trade/settings", { token }),
         api<{ entries: AutoTradeLogEntry[] }>("/api/auto-trade/log?limit=50", { token }),
         api<HealthPayload>("/api/health", { timeoutMs: 8000 }).catch(() => null),
+        api<BrokerAccountsOverview>("/api/portfolio/accounts", { token }).catch(() => null),
+        api<ExchangeConn[]>("/api/exchanges", { token }).catch(() => []),
+        api<AdapterMeta[]>("/api/exchanges/meta", { token }).catch(() => []),
       ]);
+      const connList = conns ?? [];
+      const metaList = meta ?? [];
+      const available = metaList.filter(
+        (a) => a.needs_server && !connList.some((c) => c.exchange === a.name)
+      );
       setSettings(s);
       setLog(l.entries || []);
       setBridge(h?.broker_bridge ?? null);
+      setAccounts(acc);
+      setConnections(connList);
+      setAdapters(metaList);
+      setMt5Broker((current) =>
+        available.some((a) => a.name === current) ? current : available[0]?.name ?? ""
+      );
       setError(null);
     } catch {
       setError("Could not load auto-trade settings");
@@ -117,6 +195,103 @@ export default function AutoTradePage() {
     });
   }
 
+  function togglePair(symbol: string) {
+    if (!settings) return;
+    const current = settings.symbols ?? [];
+    const key = pairKey(symbol);
+    const has = current.some((s) => pairKey(s) === key);
+    const symbols = has
+      ? current.filter((s) => pairKey(s) !== key)
+      : [...current, symbol];
+    save({ ...settings, symbols });
+  }
+
+  async function connectMt5(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setConnecting(true);
+    setConnectError(null);
+    setConnectNotice(null);
+    try {
+      const credential = `${mt5Account.trim()}|${mt5Server.trim()}`;
+      const res = await api<{ validation?: { ok: boolean; detail?: string } }>(
+        "/api/exchanges/connect",
+        {
+          method: "POST",
+          token,
+          body: JSON.stringify({
+            exchange: mt5Broker,
+            api_key: credential,
+            api_secret: mt5Password,
+            is_paper: mt5Paper,
+          }),
+        }
+      );
+      if (res.validation && !res.validation.ok) {
+        setConnectError(res.validation.detail || "MT5 validation failed");
+      } else {
+        setConnectNotice("MT5 connected - live auto-trade can use this account.");
+      }
+      setMt5Password("");
+      await refresh();
+      if (!res.validation || res.validation.ok) {
+        api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+          method: "POST",
+          token,
+        }).then(setAccounts).catch(() => {});
+      }
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : "Could not connect MT5");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function refreshAccount() {
+    if (!token) return;
+    setRefreshingAccount(true);
+    setError(null);
+    try {
+      setAccounts(await api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+        method: "POST",
+        token,
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not refresh broker account");
+    } finally {
+      setRefreshingAccount(false);
+    }
+  }
+
+  const mt5Adapters = adapters.filter((a) => a.needs_server);
+  const mt5Names = mt5Adapters.map((a) => a.name);
+  const mt5Connections = connections.filter((c) => mt5Names.includes(c.exchange));
+  const activeMt5 = mt5Connections.find((c) => c.is_active) ?? null;
+  const availableMt5 = mt5Adapters.filter(
+    (a) => !mt5Connections.some((c) => c.exchange === a.name)
+  );
+  const selectedMt5 = mt5Adapters.find((a) => a.name === mt5Broker);
+  const mt5Accounts = (accounts?.accounts ?? []).filter((a) => mt5Names.includes(a.exchange));
+  const displayAccount =
+    mt5Accounts.find((a) => a.connection_id === activeMt5?.id)
+    ?? mt5Accounts.find((a) => !a.is_paper)
+    ?? mt5Accounts[0]
+    ?? null;
+  const availablePairs = useMemo(
+    () => INSTRUMENTS.filter((i) => settings?.markets.includes(i.market)),
+    [settings]
+  );
+  const filteredPairs = useMemo(() => {
+    const query = pairQuery.trim().toLowerCase();
+    if (!query) return availablePairs;
+    return availablePairs.filter(
+      (i) =>
+        i.symbol.toLowerCase().includes(query) ||
+        (i.name ?? "").toLowerCase().includes(query)
+    );
+  }, [availablePairs, pairQuery]);
+  const selectedPairs = settings?.symbols ?? [];
+
   const placed = log.filter((e) => e.status === "placed").length;
   const trimmed = settings
     ? settings.markets.map((m) => MARKET_CHIPS.find((c) => c.market === m)?.label ?? m)
@@ -147,6 +322,136 @@ export default function AutoTradePage() {
               </p>
             </div>
           </div>
+        </Card>
+      )}
+
+      {settings?.route === "live" && (
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle>Live MT5 account</CardTitle>
+              <Badge variant={activeMt5 ? (activeMt5.is_paper ? "yellow" : "green") : "gray"}>
+                {activeMt5 ? (activeMt5.is_paper ? "DEMO" : "LIVE") : "NOT CONNECTED"}
+              </Badge>
+            </div>
+          </CardHeader>
+          {activeMt5 ? (
+            <div className="space-y-4">
+              {displayAccount ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+                    <div>
+                      <p className="text-text-muted">Equity</p>
+                      <p className="font-mono text-lg">{money(displayAccount.equity, displayAccount.currency)}</p>
+                    </div>
+                    <div>
+                      <p className="text-text-muted">Balance</p>
+                      <p className="font-mono text-lg">{money(displayAccount.balance, displayAccount.currency)}</p>
+                    </div>
+                    <div>
+                      <p className="text-text-muted">Unrealized P&amp;L</p>
+                      <p className={`font-mono text-lg ${(displayAccount.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                        {money(displayAccount.unrealized_pl, displayAccount.currency)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-text-muted">Open positions</p>
+                      <p className="font-mono text-lg">{displayAccount.open_positions ?? "-"}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
+                    <span>
+                      {displayAccount.exchange.toUpperCase()} {displayAccount.account_id} ·{" "}
+                      {new Date(displayAccount.captured_at).toLocaleString()}
+                    </span>
+                    <Button variant="secondary" size="sm" onClick={refreshAccount} disabled={refreshingAccount}>
+                      {refreshingAccount ? "Refreshing..." : "Refresh balance"}
+                    </Button>
+                  </div>
+                  {displayAccount.is_stale && (
+                    <p className="text-xs text-yellow">
+                      This snapshot is stale. The MT5 bridge may be offline; live sizing will fail until it recovers.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm text-text-muted">
+                    Connected. Waiting for the first account snapshot.
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={refreshAccount} disabled={refreshingAccount}>
+                    {refreshingAccount ? "Refreshing..." : "Refresh now"}
+                  </Button>
+                </div>
+              )}
+              {activeMt5.is_paper && (
+                <p className="text-xs text-yellow">
+                  This connection is in demo mode. Live route orders go to the demo MT5 account,
+                  not real money. Disconnect and reconnect with Paper mode off for a real account.
+                </p>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={connectMt5} className="space-y-3 max-w-md">
+              {availableMt5.length > 0 ? (
+                <>
+                  <Select
+                    label="Broker"
+                    value={mt5Broker}
+                    onChange={(e) => setMt5Broker(e.target.value)}
+                    options={availableMt5.map((a) => ({
+                      value: a.name,
+                      label: a.display_name,
+                    }))}
+                    required
+                  />
+                  <Input
+                    label={selectedMt5?.key_label ?? "MT5 account"}
+                    value={mt5Account}
+                    onChange={(e) => setMt5Account(e.target.value)}
+                    required
+                  />
+                  {selectedMt5?.key_hint && (
+                    <p className="text-xs text-text-muted -mt-2">{selectedMt5.key_hint}</p>
+                  )}
+                  <Input
+                    label={selectedMt5?.server_label ?? "MT5 server"}
+                    value={mt5Server}
+                    onChange={(e) => setMt5Server(e.target.value)}
+                    required
+                  />
+                  {selectedMt5?.server_hint && (
+                    <p className="text-xs text-text-muted -mt-2">{selectedMt5.server_hint}</p>
+                  )}
+                  <Input
+                    label={selectedMt5?.secret_label ?? "MT5 password"}
+                    type="password"
+                    value={mt5Password}
+                    onChange={(e) => setMt5Password(e.target.value)}
+                    required
+                  />
+                  <label className="flex items-center gap-2 text-sm text-text-secondary">
+                    <input type="checkbox" checked={mt5Paper} onChange={(e) => setMt5Paper(e.target.checked)} />
+                    Demo MT5 account
+                  </label>
+                  <Button type="submit" disabled={connecting} className="w-full">
+                    {connecting ? "Connecting..." : "Connect MT5"}
+                  </Button>
+                </>
+              ) : (
+                <p className="text-sm text-text-muted">
+                  Every MT5 broker is already connected. Manage them on the{" "}
+                  <Link href="/exchanges" className="text-green underline">Exchanges</Link> page.
+                </p>
+              )}
+              {connectError && <p className="text-sm text-red">{connectError}</p>}
+              {connectNotice && <p className="text-sm text-green">{connectNotice}</p>}
+              <p className="text-xs text-text-muted">
+                Credentials are encrypted in the credential vault before they are stored.{" "}
+                <Link href="/exchanges" className="text-green underline">Manage connections</Link>.
+              </p>
+            </form>
+          )}
         </Card>
       )}
 
@@ -253,6 +558,82 @@ export default function AutoTradePage() {
                   Crypto signals need VIP tier; stock needs Premium. Upgrade under{" "}
                   <Link href="/billing" className="text-green underline">Plans</Link>.
                 </p>
+              )}
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle>Pairs</CardTitle>
+                  <Badge variant={selectedPairs.length ? "green" : "gray"}>
+                    {selectedPairs.length ? `${selectedPairs.length} selected` : "All pairs"}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <p className="text-xs text-text-muted">
+                No selection means every pair in the enabled markets. Only selected pairs can auto-trade.
+              </p>
+              {selectedPairs.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {selectedPairs.map((symbol) => (
+                    <button
+                      key={symbol}
+                      type="button"
+                      onClick={() => togglePair(symbol)}
+                      disabled={saving}
+                      className="rounded-md border border-green/40 bg-green/10 px-2 py-1 text-xs text-text-primary hover:bg-green/20"
+                    >
+                      {symbol} ×
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="mt-3">
+                <Input
+                  placeholder="Search pairs"
+                  value={pairQuery}
+                  onChange={(e) => setPairQuery(e.target.value)}
+                />
+              </div>
+              <div className="mt-2 max-h-56 space-y-1 overflow-y-auto">
+                {availablePairs.length === 0 ? (
+                  <p className="text-xs text-text-muted">Enable a market to choose its pairs.</p>
+                ) : filteredPairs.length === 0 ? (
+                  <p className="text-xs text-text-muted">No pairs match that search.</p>
+                ) : (
+                  filteredPairs.map((instrument) => {
+                    const active = selectedPairs.some(
+                      (s) => pairKey(s) === pairKey(instrument.symbol)
+                    );
+                    return (
+                      <button
+                        key={instrument.symbol}
+                        type="button"
+                        onClick={() => togglePair(instrument.symbol)}
+                        disabled={saving}
+                        className={`w-full flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition-colors ${
+                          active
+                            ? "border-green/40 bg-green/10 text-text-primary"
+                            : "border-border bg-bg-tertiary text-text-secondary hover:bg-bg-hover"
+                        }`}
+                      >
+                        <span>{instrument.symbol}</span>
+                        <span className="text-xs text-text-muted">{instrument.market}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              {selectedPairs.length > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-3 w-full"
+                  disabled={saving}
+                  onClick={() => save({ ...settings, symbols: [] })}
+                >
+                  Allow all pairs
+                </Button>
               )}
             </Card>
 

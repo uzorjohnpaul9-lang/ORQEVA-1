@@ -1,14 +1,54 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Select } from "@/components/ui/Select";
 import { LineChart } from "@/components/charts/LineChart";
 import { DonutChart } from "@/components/charts/DonutChart";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { PortfolioPerformance } from "@/lib/types";
+import type {
+  BrokerAccountHistory,
+  BrokerAccountsOverview,
+  PortfolioPerformance,
+} from "@/lib/types";
 
 const DONUT_COLORS = ["#3B82F6", "#00D68F", "#FFBE0B", "#FF4757", "#A855F7"];
+
+function formatAmount(value: number, currency: string) {
+  if (!currency || currency === "MIXED") {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}${currency === "MIXED" ? " (mixed currencies)" : ""}`;
+  }
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${value.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+  }
+}
+
+function money(value: number | null | undefined, currency = "USD") {
+  if (value === null || value === undefined) return "-";
+  return formatAmount(value, currency);
+}
+
+function signedMoney(value: number | null | undefined, currency = "USD") {
+  if (value === null || value === undefined) return "-";
+  return `${value >= 0 ? "+" : "-"}${formatAmount(Math.abs(value), currency)}`;
+}
 
 export default function PortfolioPerformancePage() {
   const { token } = useAuth();
@@ -16,6 +56,12 @@ export default function PortfolioPerformancePage() {
   const [ledger, setLedger] = useState<"" | "demo" | "live">("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<BrokerAccountsOverview | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [selectedAccount, setSelectedAccount] = useState("");
+  const [history, setHistory] = useState<BrokerAccountHistory | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [historyKey, setHistoryKey] = useState(0);
 
   useEffect(() => {
     if (!token) return;
@@ -39,12 +85,80 @@ export default function PortfolioPerformancePage() {
     return () => { active = false; };
   }, [token, ledger]);
 
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    api<BrokerAccountsOverview>("/api/portfolio/accounts", { token })
+      .then((data) => {
+        if (!active) return;
+        setAccounts(data);
+        setSelectedAccount((current) => {
+          if (current && data.accounts.some((a) => a.connection_id === current)) return current;
+          return data.accounts.find((a) => !a.is_paper)?.connection_id
+            ?? data.accounts[0]?.connection_id
+            ?? "";
+        });
+        setAccountError(null);
+      })
+      .catch(() => {
+        if (active) setAccountError("Could not load broker accounts");
+      });
+    return () => { active = false; };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || !selectedAccount) {
+      setHistory(null);
+      return;
+    }
+    let active = true;
+    api<BrokerAccountHistory>(
+      `/api/portfolio/accounts/history?connection_id=${encodeURIComponent(selectedAccount)}&limit=200`,
+      { token }
+    )
+      .then((data) => {
+        if (active) setHistory(data);
+      })
+      .catch(() => {
+        if (active) setHistory(null);
+      });
+    return () => { active = false; };
+  }, [token, selectedAccount, historyKey]);
+
+  const refreshAccounts = useCallback(async () => {
+    if (!token) return;
+    setRefreshing(true);
+    setAccountError(null);
+    try {
+      const data = await api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+        method: "POST",
+        token,
+      });
+      setAccounts(data);
+      setSelectedAccount((current) =>
+        current && data.accounts.some((a) => a.connection_id === current)
+          ? current
+          : data.accounts[0]?.connection_id ?? ""
+      );
+      setHistoryKey((key) => key + 1);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : "Could not refresh broker accounts");
+    } finally {
+      setRefreshing(false);
+    }
+  }, [token]);
+
+  const equityPoints = (history?.points ?? []).filter(
+    (point) => point.equity !== null || point.balance !== null
+  );
+  const selectedLabel = accounts?.accounts.find((a) => a.connection_id === selectedAccount);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Performance</h1>
-          <p className="text-sm text-text-secondary mt-1">Realized performance and allocation</p>
+          <p className="text-sm text-text-secondary mt-1">Realized performance, broker balances and allocation</p>
         </div>
         <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-tertiary p-1">
           {([["", "All"], ["demo", "Demo"], ["live", "Live"]] as const).map(([val, label]) => (
@@ -63,9 +177,139 @@ export default function PortfolioPerformancePage() {
       </div>
 
       {error && <p className="text-sm text-red">{error}</p>}
+      {accountError && <p className="text-sm text-red">{accountError}</p>}
+
+      {accounts && accounts.accounts.length > 0 ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Broker Accounts</h2>
+              <p className="text-sm text-text-secondary">Equity, balance and P&amp;L read directly from your connected venues.</p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={refreshAccounts} disabled={refreshing}>
+              {refreshing ? "Refreshing..." : "Refresh balances"}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard label="Live Equity" value={money(accounts.totals.equity, accounts.totals.currency)} />
+            <StatCard label="Live Balance" value={money(accounts.totals.balance, accounts.totals.currency)} />
+            <StatCard
+              label="Unrealized P&L"
+              value={signedMoney(accounts.totals.unrealized_pl, accounts.totals.currency)}
+              change={`Equity change ${signedMoney(accounts.totals.tracked_pnl, accounts.totals.currency)}`}
+            />
+            <StatCard label="Open Positions" value={accounts.totals.open_positions.toString()} />
+          </div>
+
+          <Card padding={false}>
+            <div className="divide-y divide-border/50">
+              {accounts.accounts.map((a) => (
+                <div
+                  key={a.connection_id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">
+                        {a.exchange.toUpperCase()} {a.account_id ?? ""}
+                      </span>
+                      <Badge variant={a.is_paper ? "purple" : "green"}>
+                        {a.is_paper ? "DEMO" : "LIVE"}
+                      </Badge>
+                      {a.is_stale && <Badge variant="yellow">STALE</Badge>}
+                    </div>
+                    <p className="mt-1 text-xs text-text-muted">
+                      Updated {new Date(a.captured_at).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-4 text-right text-sm sm:gap-8">
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wide text-text-muted">Equity</p>
+                      <p className="font-mono">{money(a.equity, a.currency)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wide text-text-muted">Balance</p>
+                      <p className="font-mono">{money(a.balance, a.currency)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wide text-text-muted">Unrealized</p>
+                      <p className={`font-mono ${(a.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                        {signedMoney(a.unrealized_pl, a.currency)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <CardTitle>Account Equity</CardTitle>
+                <Select
+                  value={selectedAccount}
+                  onChange={(e) => setSelectedAccount(e.target.value)}
+                  options={accounts.accounts.map((a) => ({
+                    value: a.connection_id,
+                    label: `${a.exchange.toUpperCase()} ${a.account_id ?? ""} (${a.is_paper ? "demo" : "live"})`,
+                  }))}
+                />
+              </div>
+            </CardHeader>
+            {equityPoints.length >= 2 ? (
+              <LineChart
+                data={{
+                  labels: equityPoints.map((p) =>
+                    new Date(p.captured_at).toLocaleString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  ),
+                  datasets: [
+                    {
+                      label: `${selectedLabel?.exchange?.toUpperCase() ?? "Broker"} equity`,
+                      data: equityPoints.map((p) => p.equity ?? p.balance ?? 0),
+                      color: "#00D68F",
+                    },
+                  ],
+                }}
+              />
+            ) : (
+              <p className="py-8 text-center text-sm text-text-muted">
+                Waiting for at least two scheduled snapshots to draw the account curve.
+              </p>
+            )}
+          </Card>
+        </section>
+      ) : accounts ? (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-text-muted">
+              No broker account data yet.{" "}
+              <Link href="/exchanges" className="text-green underline">Connect MT5</Link>{" "}
+              and refresh to show live equity, balance and P&amp;L here.
+            </p>
+            <Button variant="secondary" size="sm" onClick={refreshAccounts} disabled={refreshing}>
+              {refreshing ? "Refreshing..." : "Refresh balances"}
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
       {loading && <p className="text-sm text-text-muted">Loading portfolio...</p>}
       {!loading && !error && perf && (
         <>
+          <div>
+            <h2 className="text-lg font-semibold">Strategy Performance</h2>
+            <p className="text-sm text-text-secondary mt-1">
+              ORQEVA-recorded trades. Broker balances above come from the venue and are not part of this ledger.
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               label="Portfolio Value"
