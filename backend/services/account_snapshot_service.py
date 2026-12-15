@@ -38,6 +38,10 @@ def stale_after() -> float:
     return _env_float("ACCOUNT_SNAPSHOT_STALE_SECONDS", 1800.0, 60.0)
 
 
+def failure_retry() -> float:
+    return _env_float("ACCOUNT_SNAPSHOT_FAILURE_RETRY_SECONDS", 60.0, 5.0)
+
+
 def _timeout() -> float:
     return _env_float("ACCOUNT_SNAPSHOT_TIMEOUT_SECONDS", 60.0, 5.0)
 
@@ -152,6 +156,7 @@ async def refresh_all(
 
     limit = max_connections or _max_per_tick()
     interval = refresh_interval()
+    retry = failure_retry()
     now = time.monotonic()
     checked = captured = 0
     for conn in conns:
@@ -163,9 +168,15 @@ async def refresh_all(
             continue
         checked += 1
         row = await capture_connection(db, conn)
-        _last_refresh[key] = time.monotonic()
         if row is not None:
+            _last_refresh[key] = time.monotonic()
             captured += 1
+        else:
+            # A failed read is not "fresh": let it retry after a short backoff
+            # instead of waiting the full success interval. Encoding the earlier
+            # due-time as (now - interval + retry) makes the next attempt due in
+            # `retry` seconds under the same `now - last < interval` check.
+            _last_refresh[key] = time.monotonic() - interval + retry
     return {
         "checked": checked,
         "captured": captured,
@@ -203,32 +214,45 @@ def _account_view(row: dict, tracked_pnl: float | None) -> dict:
     }
 
 
+async def _snapshot_extremes(
+    db: SupabaseDB, user_id: str, connection_id: str
+) -> tuple[list[dict], list[dict]]:
+    """Latest and earliest snapshot for one connection, fetched concurrently."""
+    where = {"user_id": user_id, "connection_id": connection_id}
+    latest, first = await asyncio.gather(
+        db.fetch_all(
+            BROKER_ACCOUNT_SNAPSHOTS, where=where, order="captured_at.desc", limit=1
+        ),
+        db.fetch_all(
+            BROKER_ACCOUNT_SNAPSHOTS, where=where, order="captured_at.asc", limit=1
+        ),
+    )
+    return latest, first
+
+
 async def account_overview(db: SupabaseDB, user_id: str) -> dict:
     conns = await db.fetch_all(
         EXCHANGE_CONNECTIONS,
         where={"user_id": user_id, "is_active": True},
         order="connected_at.desc",
     )
+    targets = [c for c in conns if c.get("id")]
+    # Fetch every connection's latest + first snapshot concurrently instead of two
+    # serial round-trips each. Cap in-flight queries so many connections cannot
+    # exhaust the Supabase client pool.
+    gate = asyncio.Semaphore(8)
+
+    async def load(conn: dict) -> tuple[list[dict], list[dict]]:
+        async with gate:
+            return await _snapshot_extremes(db, user_id, conn["id"])
+
+    extremes = await asyncio.gather(*(load(c) for c in targets)) if targets else []
+
     accounts: list[dict] = []
-    for conn in conns:
-        connection_id = conn.get("id")
-        if not connection_id:
-            continue
-        latest = await db.fetch_all(
-            BROKER_ACCOUNT_SNAPSHOTS,
-            where={"user_id": user_id, "connection_id": connection_id},
-            order="captured_at.desc",
-            limit=1,
-        )
+    for _conn, (latest, first) in zip(targets, extremes):
         if not latest:
             continue
         row = latest[0]
-        first = await db.fetch_all(
-            BROKER_ACCOUNT_SNAPSHOTS,
-            where={"user_id": user_id, "connection_id": connection_id},
-            order="captured_at.asc",
-            limit=1,
-        )
         first_equity = _number(first[0].get("equity")) if first else None
         equity = _number(row.get("equity"))
         tracked = (

@@ -304,7 +304,7 @@ export interface AutoTradeLogEntry {
   quantity: number | null;
   entry_price: number | null;
   route: "paper" | "live";
-  status: "placed" | "skipped" | "rejected" | "error";
+  status: "pending" | "placed" | "skipped" | "rejected" | "error";
   reason: string | null;
   trade_id: string | null;
   created_at: string;

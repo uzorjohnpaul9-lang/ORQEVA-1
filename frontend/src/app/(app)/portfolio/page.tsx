@@ -220,7 +220,7 @@ export default function PortfolioPerformancePage() {
                       {a.is_stale && <Badge variant="yellow">STALE</Badge>}
                     </div>
                     <p className="mt-1 text-xs text-text-muted">
-                      Updated {new Date(a.captured_at).toLocaleString()}
+                      Updated {a.captured_at ? new Date(a.captured_at).toLocaleString() : "—"}
                     </p>
                   </div>
                   <div className="grid grid-cols-3 gap-4 text-right text-sm sm:gap-8">
@@ -262,12 +262,14 @@ export default function PortfolioPerformancePage() {
               <LineChart
                 data={{
                   labels: equityPoints.map((p) =>
-                    new Date(p.captured_at).toLocaleString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })
+                    p.captured_at
+                      ? new Date(p.captured_at).toLocaleString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : ""
                   ),
                   datasets: [
                     {

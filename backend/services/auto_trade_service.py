@@ -12,7 +12,6 @@ import asyncio
 import json
 import math
 import os
-import time
 
 from backend.db.models import (
     USERS,
@@ -85,33 +84,10 @@ def symbol_allowed(signal_symbol: str | None, allowed: list[str]) -> bool:
         return True
     return _symbol_key(signal_symbol) in allowed_keys
 
-# Rejection/error spam: a scan can emit thousands of rows with the same reason.
-# Log the first occurrence per (user, status, reason) per window and suppress
-# duplicates; the window is long enough to cover many scan ticks.
-LOG_THROTTLE_SECONDS = float(os.getenv("AUTO_TRADE_LOG_THROTTLE_SECONDS", "900"))
-_log_throttle: dict[tuple[str, str, str], float] = {}
-
-
-def _log_once(user_id: str, status: str, reason: str | None) -> bool:
-    if status == "placed":
-        return True
-    now = time.monotonic()
-    key = (user_id, status, (reason or "")[:160])
-    last = _log_throttle.get(key)
-    if last is not None and now - last < LOG_THROTTLE_SECONDS:
-        return False
-    _log_throttle[key] = now
-    if len(_log_throttle) > 5000:
-        cutoff = now - LOG_THROTTLE_SECONDS
-        for k, ts in list(_log_throttle.items()):
-            if ts < cutoff:
-                del _log_throttle[k]
-    return True
-
-
-def reset_log_throttle() -> None:
-    """Clear the in-process throttle (tests / manual re-runs)."""
-    _log_throttle.clear()
+# The ledger must show every signal the engine evaluated, so there is no
+# reason-based throttle: a distinct signal is always a distinct row. Repeated
+# attempts for the same (user, signal) are already stopped by the `existing`
+# dedupe check and the UNIQUE(user_id, signal_id) constraint.
 
 
 async def get_or_create_settings(db: SupabaseDB, user_id: str) -> dict:
@@ -191,8 +167,8 @@ def _view_settings(s: dict) -> dict:
         "enabled": bool(s.get("enabled")),
         "route": s.get("route") or "paper",
         "markets": [m for m in markets if m in MARKETS],
-        "per_trade_risk_pct": float(s.get("per_trade_risk_pct") or 1.0),
-        "min_confidence": float(s.get("min_confidence") or 0.0),
+        "per_trade_risk_pct": float(s["per_trade_risk_pct"]) if s.get("per_trade_risk_pct") is not None else 1.0,
+        "min_confidence": float(s["min_confidence"]) if s.get("min_confidence") is not None else 0.0,
         "terms": signal_terms.normalize_terms(s.get("terms")),
         "symbols": normalize_symbols(s.get("symbols")),
         "updated_at": s.get("updated_at"),
@@ -246,8 +222,6 @@ async def _log(db: SupabaseDB, *, user_id: str, signal: dict, status: str,
                quantity: float | None = None, entry_price: float | None = None,
                route: str = "paper", reason: str | None = None,
                trade_id: str | None = None) -> None:
-    if not _log_once(user_id, status, reason):
-        return
     try:
         await db.insert(AUTO_TRADE_LOG, {
             "id": gen_uuid(),
@@ -270,6 +244,55 @@ async def _log(db: SupabaseDB, *, user_id: str, signal: dict, status: str,
         pass
 
 
+async def _claim(db: SupabaseDB, *, user_id: str, signal: dict, route: str,
+                 quantity: float | None, entry_price: float | None) -> str | None:
+    """Atomically claim (user, signal) by inserting a ``pending`` ledger row.
+
+    ``AUTO_TRADE_LOG`` is UNIQUE(user_id, signal_id), so the insert is the lock
+    that stops two concurrent scan runners (scheduled tick, fast lane, admin
+    trigger) from placing duplicate orders for the same signal. Returns the new
+    row id, or None when another runner already claimed it.
+    """
+    row = {
+        "id": gen_uuid(),
+        "user_id": user_id,
+        "signal_id": signal.get("id"),
+        "symbol": signal.get("symbol"),
+        "market": signal.get("market"),
+        "direction": (signal.get("direction") or "buy").lower(),
+        "confidence": signal.get("confidence"),
+        "quantity": quantity,
+        "entry_price": entry_price,
+        "route": route,
+        "status": "pending",
+        "reason": None,
+        "trade_id": None,
+        "created_at": now_iso(),
+    }
+    try:
+        await db.insert(AUTO_TRADE_LOG, row)
+    except Exception:
+        return None
+    return row["id"]
+
+
+async def _finish(db: SupabaseDB, row_id: str, *, status: str,
+                  reason: str | None = None, trade_id: str | None = None) -> None:
+    """Resolve a claimed ledger row with its final outcome."""
+    try:
+        await db.update(
+            AUTO_TRADE_LOG,
+            {
+                "status": status,
+                "reason": reason[:400] if reason else None,
+                "trade_id": trade_id,
+            },
+            where={"id": row_id},
+        )
+    except Exception:
+        pass
+
+
 async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[dict],
                              users_by_id: dict[str, dict]) -> None:
     """Evaluate one newly-saved signal against every enabled user's settings."""
@@ -278,6 +301,7 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
         if not user or not user.get("is_active"):
             continue
 
+        claim_id: str | None = None
         try:
             # Tier gate (auto-trade mirrors the same tier ladder as the engines).
             market = signal.get("market")
@@ -405,6 +429,16 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                            quantity=qty, entry_price=price, route=route, reason=reason)
                 continue
 
+            # Atomically claim (user, signal) before touching the broker. The unique
+            # ledger row is the lock: a concurrent scan that already claimed it makes
+            # this insert fail, so we bail instead of placing a second live order.
+            claim_id = await _claim(
+                db, user_id=s["user_id"], signal=signal, route=route,
+                quantity=qty, entry_price=price,
+            )
+            if claim_id is None:
+                continue
+
             # Central engine (cross-market kill switch, drawdown, correlation).
             # Demo/paper trades must not touch the live central ledger, otherwise
             # simulated P&L or positions could trip the live kill switch.
@@ -416,9 +450,8 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                     side.upper(), qty, price, account_value
                 )
             if decision is not None and not getattr(decision, "allowed", False):
-                await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
-                           quantity=qty, entry_price=float(price), route=route,
-                           reason=getattr(decision, "reason", "central risk gate"))
+                await _finish(db, claim_id, status="skipped",
+                              reason=getattr(decision, "reason", "central risk gate"))
                 continue
 
             result = await place_and_record(
@@ -430,18 +463,21 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                 strategy=f"auto:{signal.get('strategy') or 'ai'}", signal_id=signal.get("id"),
             )
             if result.get("status") != "filled":
-                await _log(db, user_id=s["user_id"], signal=signal, status="error",
-                           quantity=qty, entry_price=price, route=route,
-                           reason=result.get("detail") or "order failed")
+                await _finish(db, claim_id, status="error",
+                              reason=result.get("detail") or "order failed")
                 continue
 
-            await _log(db, user_id=s["user_id"], signal=signal, status="placed",
-                       quantity=qty, entry_price=price, route=route,
-                       reason=result.get("warning") or "ok", trade_id=result.get("trade_id"))
+            await _finish(db, claim_id, status="placed",
+                          reason=result.get("warning") or "ok",
+                          trade_id=result.get("trade_id"))
             await _notify(db, user, signal, result, route)
         except Exception as e:  # never let one user's failure break the scan
-            await _log(db, user_id=s["user_id"], signal=signal, status="error",
-                       route=s.get("route") or "paper", reason=f"auto-trade error: {str(e)[:300]}")
+            if claim_id is not None:
+                await _finish(db, claim_id, status="error",
+                              reason=f"auto-trade error: {str(e)[:300]}")
+            else:
+                await _log(db, user_id=s["user_id"], signal=signal, status="error",
+                           route=s.get("route") or "paper", reason=f"auto-trade error: {str(e)[:300]}")
 
 
 async def _notify(db: SupabaseDB, user: dict, signal: dict, result: dict, route: str) -> None:
@@ -478,11 +514,17 @@ async def run_for_scan(db: SupabaseDB, saved_signals: list[dict]) -> dict:
 
     refresh_counts = dict(counts)
     for signal in saved_signals:
-        before = await db.count(AUTO_TRADE_LOG, where={"signal_id": signal.get("id")})
+        before_ids = {
+            r["id"]
+            for r in await db.fetch_all(
+                AUTO_TRADE_LOG, where={"signal_id": signal.get("id")}, columns="id"
+            )
+        }
         await execute_for_signal(db, signal, settings_rows, users_by_id)
-        rows = await db.fetch_all(AUTO_TRADE_LOG, where={"signal_id": signal.get("id")},
-                                  order="created_at.asc")
-        for row in rows[before:]:
+        rows = await db.fetch_all(AUTO_TRADE_LOG, where={"signal_id": signal.get("id")})
+        for row in rows:
+            if row.get("id") in before_ids:
+                continue
             status = row.get("status")
             if status in refresh_counts:
                 refresh_counts[status] += 1
