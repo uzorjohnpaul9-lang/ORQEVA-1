@@ -33,6 +33,7 @@ const TERM_CHIPS = [
 
 const STATUS_VARIANT: Record<string, "green" | "red" | "blue" | "yellow" | "gray"> = {
   placed: "green",
+  pending: "yellow",
   skipped: "gray",
   rejected: "yellow",
   error: "red",
@@ -120,6 +121,8 @@ export default function AutoTradePage() {
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectNotice, setConnectNotice] = useState<string | null>(null);
+  const [riskInput, setRiskInput] = useState("");
+  const [confInput, setConfInput] = useState("");
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -159,6 +162,14 @@ export default function AutoTradePage() {
     refresh();
   }, [token, refresh]);
 
+  // Mirror saved numeric settings into local drafts so the inputs stay editable.
+  // Saving happens on blur, not on every keystroke.
+  useEffect(() => {
+    if (!settings) return;
+    setRiskInput(String(settings.per_trade_risk_pct));
+    setConfInput(String(settings.min_confidence));
+  }, [settings]);
+
   async function save(next: AutoTradeSettings) {
     if (!token) return;
     setSaving(true);
@@ -181,18 +192,22 @@ export default function AutoTradePage() {
   function toggleMarket(market: string) {
     if (!settings) return;
     const has = settings.markets.includes(market);
+    // Keep at least one market enabled; the backend treats an empty list as "all".
+    if (has && settings.markets.length <= 1) return;
     const markets = has ? settings.markets.filter((m) => m !== market) : [...settings.markets, market];
     save({ ...settings, markets });
   }
 
   function toggleTerm(term: string) {
     if (!settings) return;
-    const current = settings.terms ?? [];
-    const has = current.includes(term);
-    save({
-      ...settings,
-      terms: has ? current.filter((t) => t !== term) : [...current, term],
-    });
+    const allTerms = TERM_CHIPS.map((c) => c.term);
+    // Empty terms already means "every horizon", so toggle over the full set then
+    // collapse back to [] once everything is selected again.
+    const current = settings.terms?.length ? settings.terms : allTerms;
+    const next = current.includes(term)
+      ? current.filter((t) => t !== term)
+      : [...current, term];
+    save({ ...settings, terms: next.length === allTerms.length ? [] : next });
   }
 
   function togglePair(symbol: string) {
@@ -362,7 +377,9 @@ export default function AutoTradePage() {
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
                     <span>
                       {displayAccount.exchange.toUpperCase()} {displayAccount.account_id} ·{" "}
-                      {new Date(displayAccount.captured_at).toLocaleString()}
+                      {displayAccount.captured_at
+                        ? new Date(displayAccount.captured_at).toLocaleString()
+                        : "no snapshot yet"}
                     </span>
                     <Button variant="secondary" size="sm" onClick={refreshAccount} disabled={refreshingAccount}>
                       {refreshingAccount ? "Refreshing..." : "Refresh balance"}
@@ -508,10 +525,15 @@ export default function AutoTradePage() {
                   min="0.1"
                   max="10"
                   step="0.1"
-                  value={settings.per_trade_risk_pct}
-                  onChange={(e) =>
-                    save({ ...settings, per_trade_risk_pct: Math.max(0.1, Math.min(10, Number(e.target.value) || 1)) })
-                  }
+                  value={riskInput}
+                  onChange={(e) => setRiskInput(e.target.value)}
+                  onBlur={() => {
+                    const v = Math.max(0.1, Math.min(10, Number(riskInput) || 1));
+                    setRiskInput(String(v));
+                    if (v !== settings.per_trade_risk_pct) {
+                      save({ ...settings, per_trade_risk_pct: v });
+                    }
+                  }}
                   disabled={saving}
                 />
                 <Input
@@ -520,10 +542,15 @@ export default function AutoTradePage() {
                   min="0"
                   max="1"
                   step="0.05"
-                  value={settings.min_confidence}
-                  onChange={(e) =>
-                    save({ ...settings, min_confidence: Math.max(0, Math.min(1, Number(e.target.value) || 0)) })
-                  }
+                  value={confInput}
+                  onChange={(e) => setConfInput(e.target.value)}
+                  onBlur={() => {
+                    const v = Math.max(0, Math.min(1, Number(confInput) || 0));
+                    setConfInput(String(v));
+                    if (v !== settings.min_confidence) {
+                      save({ ...settings, min_confidence: v });
+                    }
+                  }}
                   disabled={saving}
                 />
               </div>
@@ -695,7 +722,7 @@ export default function AutoTradePage() {
                       <div className="flex flex-col items-end gap-1">
                         <div className="flex items-center gap-2">
                           <Badge variant={e.route === "live" ? "blue" : "gray"}>{e.route}</Badge>
-                          <Badge variant={STATUS_VARIANT[e.status]}>{e.status.toUpperCase()}</Badge>
+                          <Badge variant={STATUS_VARIANT[e.status] ?? "gray"}>{e.status.toUpperCase()}</Badge>
                         </div>
                         {e.reason && e.reason !== "ok" && (
                           <span className="text-xs text-text-muted max-w-xs text-right">{e.reason}</span>

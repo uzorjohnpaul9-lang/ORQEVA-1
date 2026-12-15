@@ -6,10 +6,9 @@ from backend.services import risk_service
 from backend.services import order_executor
 from backend.db.schemas import AutoTradeSettings
 from backend.services.auto_trade_service import (
-    _log_once,
+    _log,
     _size_trade,
     normalize_symbols,
-    reset_log_throttle,
     symbol_allowed,
     update_settings,
 )
@@ -119,18 +118,48 @@ class TestCentralRiskBoundary(unittest.TestCase):
         self.assertIn("Position size", decision.reason)
 
 
-class TestLogThrottle(unittest.TestCase):
-    def setUp(self):
-        reset_log_throttle()
+class _LogDB:
+    """Fake ledger that enforces UNIQUE(user_id, signal_id) like the real table."""
 
-    def test_duplicate_rejection_reason_is_suppressed(self):
-        self.assertTrue(_log_once("u1", "rejected", "exposure limit"))
-        self.assertFalse(_log_once("u1", "rejected", "exposure limit"))
-        self.assertTrue(_log_once("u2", "rejected", "exposure limit"))
+    def __init__(self):
+        self.rows: list[dict] = []
+        self._seen: set[tuple[str, str | None]] = set()
 
-    def test_placed_is_never_throttled(self):
-        self.assertTrue(_log_once("u1", "placed", "ok"))
-        self.assertTrue(_log_once("u1", "placed", "ok"))
+    async def insert(self, table, data):
+        key = (data["user_id"], data.get("signal_id"))
+        if key in self._seen:
+            raise RuntimeError("duplicate key value violates unique constraint")
+        self._seen.add(key)
+        self.rows.append(dict(data))
+        return data
+
+
+class TestLedgerCompleteness(unittest.TestCase):
+    def _write(self, db, user_id, signal_id, reason="exposure limit"):
+        signal = {
+            "id": signal_id, "symbol": "EUR/USD", "market": "forex",
+            "direction": "buy", "confidence": 0.7,
+        }
+        asyncio.run(_log(db, user_id=user_id, signal=signal, status="skipped",
+                         route="paper", reason=reason))
+
+    def test_each_distinct_signal_is_logged(self):
+        db = _LogDB()
+        self._write(db, "u1", "s1")
+        self._write(db, "u1", "s2")
+        self.assertEqual(len(db.rows), 2)
+
+    def test_same_signal_is_not_duplicated(self):
+        db = _LogDB()
+        self._write(db, "u1", "s1")
+        self._write(db, "u1", "s1")
+        self.assertEqual(len(db.rows), 1)
+
+    def test_same_reason_for_different_signals_is_logged(self):
+        db = _LogDB()
+        self._write(db, "u1", "s1")
+        self._write(db, "u1", "s2")
+        self.assertEqual(len(db.rows), 2)
 
 
 class TestSymbolAllowlist(unittest.TestCase):
