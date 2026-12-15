@@ -1,29 +1,22 @@
 <#
 .SYNOPSIS
-  Keep the Exness MT5 bridge and its Cloudflare quick tunnel alive, and keep
-  Railway's EXNESS_BRIDGE_URL pointed at the current tunnel.
+  Keep the MT5 terminal and the local ORQEVA MT5 bridge alive on this VPS.
 
 .DESCRIPTION
-  Quick tunnels mint a new https://<random>.trycloudflare.com hostname every
-  time cloudflared starts. This watchdog:
-    * starts MT5 / the uvicorn bridge / cloudflared when they are missing,
-    * reads the current tunnel URL from the cloudflared log,
-    * updates Railway and redeploys only when the URL actually changed,
+  The backend and the bridge run on the SAME machine, so the bridge is reached
+  at http://127.0.0.1:8100 - no Cloudflare tunnel and no Railway sync needed.
+  This watchdog:
+    * starts MT5 / the uvicorn bridge when they are missing,
+    * restarts the bridge if its health check fails,
     * writes heartbeat logs under logs/.
 
-  Run it from a Scheduled Task at logon (see install-bridge-task.ps1). It is
-  idempotent: if the bridge and tunnel are already up it just monitors them.
+  Run it from a Scheduled Task at logon (see install-bridge-task.ps1).
 #>
 [CmdletBinding()]
 param(
     [string]$RepoRoot = "",
-    [string]$Service = "ORQEVA-1",
-    [string]$Environment = "production",
-    [string]$Project = "7b165071-f006-4c3a-8707-1260983cee58",
     [int]$CheckSeconds = 30,
-    [int]$RailwayTimeoutSeconds = 90,
     [int]$HeartbeatSeconds = 600,
-    [switch]$NoRailway,
     [switch]$Once
 )
 
@@ -36,17 +29,7 @@ $logs = Join-Path $RepoRoot "logs"
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $watchLog = Join-Path $logs "bridge-watchdog.log"
 $statePath = Join-Path $logs "bridge-stack.json"
-$cfOut = Join-Path $logs "cloudflared.out.log"
-$cfErr = Join-Path $logs "cloudflared.err.log"
-$cloudflared = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
 $mt5Path = "C:\Program Files\MetaTrader 5\terminal64.exe"
-
-$railwayCmd = (Get-Command railway.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-$nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-$railwayJs = $null
-if ($railwayCmd) {
-    $railwayJs = Join-Path (Split-Path $railwayCmd) "node_modules\@railway\cli\bin\railway.js"
-}
 
 $mutex = New-Object System.Threading.Mutex($false, "Global\ORQEVA-Bridge-Stack")
 if (-not $mutex.WaitOne(0)) {
@@ -65,62 +48,13 @@ function Log([string]$message) {
 function Write-Heartbeat([string]$status) {
     if (((Get-Date) - $script:lastHeartbeat).TotalSeconds -lt $HeartbeatSeconds) { return }
     $script:lastHeartbeat = Get-Date
+    @{ status = $status; at = (Get-Date).ToString("o") } | ConvertTo-Json | Set-Content $statePath
     Log "heartbeat $status"
-}
-
-function Invoke-Railway {
-    param(
-        [string[]]$Arguments,
-        [int]$TimeoutSeconds = $RailwayTimeoutSeconds
-    )
-    if (-not $nodeExe -or -not $railwayJs -or -not (Test-Path $railwayJs)) {
-        return [pscustomobject]@{ ExitCode = -1; StdOut = ""; StdErr = "node or railway.js not found"; TimedOut = $false }
-    }
-    $quoted = $Arguments | ForEach-Object {
-        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
-    }
-    $argLine = '"' + $railwayJs + '" ' + (@($quoted) -join ' ')
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $nodeExe
-    $psi.Arguments = $argLine
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $p = New-Object System.Diagnostics.Process
-    $p.StartInfo = $psi
-    try {
-        [void]$p.Start()
-        $stdoutTask = $p.StandardOutput.ReadToEndAsync()
-        $stderrTask = $p.StandardError.ReadToEndAsync()
-        if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
-            return [pscustomobject]@{ ExitCode = -1; StdOut = ""; StdErr = "timed out after ${TimeoutSeconds}s"; TimedOut = $true }
-        }
-        $p.WaitForExit()
-        $stdout = [string]$stdoutTask.Result
-        $stderr = [string]$stderrTask.Result
-        return [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $stdout; StdErr = $stderr; TimedOut = $false }
-    } catch {
-        return [pscustomobject]@{ ExitCode = -1; StdOut = ""; StdErr = $_.Exception.Message; TimedOut = $false }
-    } finally {
-        $p.Dispose()
-    }
 }
 
 function Test-Bridge {
     try {
-        $r = Invoke-RestMethod -Uri "http://127.0.0.1:8100/health" -TimeoutSec 5
-        return [bool]($r.status -eq "ok")
-    } catch {
-        return $false
-    }
-}
-
-function Test-TunnelHealth([string]$url) {
-    if (-not $url) { return $false }
-    try {
-        $r = Invoke-RestMethod -Uri "$url/health" -TimeoutSec 15
+        $r = Invoke-RestMethod -Uri "http://127.0.0.1:8100/health" -TimeoutSec 10
         return [bool]($r.status -eq "ok")
     } catch {
         return $false
@@ -157,141 +91,32 @@ function Start-Bridge {
     return $false
 }
 
-function Get-TunnelUrl {
-    if (-not (Test-Path $cfErr)) { return $null }
-    $lines = Get-Content -Path $cfErr -Tail 200 -ErrorAction SilentlyContinue
-    if (-not $lines) { return $null }
-    $matches = $lines | Select-String -Pattern "https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com" -AllMatches
-    if (-not $matches) { return $null }
-    $all = @($matches | ForEach-Object { $_.Matches } | ForEach-Object { $_.Value })
-    if ($all.Count -eq 0) { return $null }
-    return $all[$all.Count - 1]
-}
-
-function Start-Tunnel {
-    if (Get-Process cloudflared -ErrorAction SilentlyContinue) { return (Get-TunnelUrl) }
-    if (-not (Test-Path $cloudflared)) { Log "cloudflared not installed at $cloudflared"; return $null }
-    Log "starting cloudflared quick tunnel"
-    Remove-Item $cfErr, $cfOut -ErrorAction SilentlyContinue
-    Start-Process -FilePath $cloudflared `
-        -ArgumentList @("tunnel", "--no-autoupdate", "--protocol", "http2",
-                        "--edge-ip-version", "4", "--url", "http://127.0.0.1:8100") `
-        -WorkingDirectory $RepoRoot -WindowStyle Hidden `
-        -RedirectStandardOutput $cfOut -RedirectStandardError $cfErr | Out-Null
-    for ($i = 0; $i -lt 40; $i++) {
-        Start-Sleep -Seconds 1
-        $url = Get-TunnelUrl
-        if ($url) { Log "tunnel url $url"; return $url }
-    }
-    Log "cloudflared did not print a tunnel URL"
-    return $null
-}
-
-function Get-RailwayUrl {
-    $res = Invoke-Railway @("variables", "--service", $Service, "--environment", $Environment,
-                            "--project", $Project, "--json") 60
-    if ($res.ExitCode -ne 0) {
-        $detail = ([string]$res.StdErr).Trim()
-        if (-not $detail) { $detail = ([string]$res.StdOut).Trim() }
-        Log "Railway read failed (exit=$($res.ExitCode)): $detail"
-        return $null
-    }
-    try {
-        return (([string]$res.StdOut) | ConvertFrom-Json).EXNESS_BRIDGE_URL
-    } catch {
-        Log "Railway read parse failed"
-        return $null
-    }
-}
-
-function Sync-Railway([string]$url) {
-    if ($NoRailway -or -not $url) { return $false }
-    $state = $null
-    if (Test-Path $statePath) {
-        try { $state = Get-Content $statePath -Raw | ConvertFrom-Json } catch { $state = $null }
-    }
-    if ($state -and $state.last_url -eq $url -and $state.redeployed_at) {
-        $age = (Get-Date) - [datetime]$state.redeployed_at
-        if ($age.TotalMinutes -lt 10) { return $true }
-    }
-    $current = Get-RailwayUrl
-    if (-not $current) { return $false }
-    $needsRedeploy = ($state -eq $null) -or ($state.last_url -ne $url) -or (-not $state.redeployed_at)
-    if ($current -eq $url -and -not $needsRedeploy) {
-        @{ last_url = $url; synced_at = (Get-Date).ToString("o"); redeployed_at = $state.redeployed_at } |
-            ConvertTo-Json | Set-Content $statePath
-        return $true
-    }
-    if ($current -ne $url) {
-        Log "updating Railway EXNESS_BRIDGE_URL"
-        $set = Invoke-Railway @("variable", "set", "EXNESS_BRIDGE_URL=$url", "--service", $Service,
-                                "--environment", $Environment, "--project", $Project, "--skip-deploys") $RailwayTimeoutSeconds
-        if ($set.ExitCode -ne 0) {
-            $detail = ([string]$set.StdErr).Trim()
-            if (-not $detail) { $detail = ([string]$set.StdOut).Trim() }
-            Log "Railway variable update failed (exit=$($set.ExitCode)): $detail"
-            return $false
-        }
-        $needsRedeploy = $true
-    }
-    if ($needsRedeploy) {
-        Log "redeploying Railway backend"
-        $dep = Invoke-Railway @("redeploy", "--service", $Service, "--environment", $Environment,
-                                "--project", $Project, "--yes") 180
-        if ($dep.ExitCode -ne 0) {
-            $detail = ([string]$dep.StdErr).Trim()
-            if (-not $detail) { $detail = ([string]$dep.StdOut).Trim() }
-            Log "Railway redeploy failed (exit=$($dep.ExitCode)): $detail"
-            return $false
-        }
-        $now = (Get-Date).ToString("o")
-        @{ last_url = $url; synced_at = $now; redeployed_at = $now } |
-            ConvertTo-Json | Set-Content $statePath
-        Log "Railway updated to $url"
-    }
-    return $true
-}
-
 try {
-    Log "watchdog starting (repo=$RepoRoot service=$Service project=$Project)"
+    Log "watchdog starting (repo=$RepoRoot)"
     Start-Mt5
     $bridgeOk = Start-Bridge
-    $url = Start-Tunnel
-    [void](Sync-Railway $url)
-    Write-Heartbeat "bridge=$bridgeOk tunnel=$url"
+    Write-Heartbeat "bridge=$bridgeOk"
 
     if ($Once) { Log "single pass complete"; exit 0 }
 
-    $tunnelFailures = 0
+    # A MT5 login can block the bridge for up to ~30s; only restart it after
+    # several consecutive failed health checks so a slow login is not killed.
+    $failures = 0
     while ($true) {
         Start-Sleep -Seconds $CheckSeconds
         $bridgeOk = Test-Bridge
         if (-not $bridgeOk) {
-            Log "bridge health check failed"
-            $bridgeOk = Start-Bridge
-        }
-        if (-not (Get-Process cloudflared -ErrorAction SilentlyContinue)) {
-            Log "cloudflared is not running"
-            $url = Start-Tunnel
-            $tunnelFailures = 0
-        } else {
-            $url = Get-TunnelUrl
-            if (-not $url -or -not (Test-TunnelHealth $url)) {
-                $tunnelFailures++
-                Log "tunnel health check failed ($tunnelFailures): $url"
-                if ($tunnelFailures -ge 2) {
-                    Log "restarting cloudflared"
-                    Stop-Process -Name cloudflared -Force -ErrorAction SilentlyContinue
-                    Start-Sleep -Seconds 2
-                    $url = Start-Tunnel
-                    $tunnelFailures = 0
-                }
-            } else {
-                $tunnelFailures = 0
+            $failures++
+            Log "bridge health check failed ($failures/3)"
+            if ($failures -ge 3) {
+                Start-Mt5
+                $bridgeOk = Start-Bridge
+                $failures = 0
             }
+        } else {
+            $failures = 0
         }
-        if ($url) { [void](Sync-Railway $url) }
-        Write-Heartbeat "bridge=$bridgeOk tunnel=$url"
+        Write-Heartbeat "bridge=$bridgeOk"
     }
 } finally {
     $mutex.ReleaseMutex()

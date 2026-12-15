@@ -1,4 +1,4 @@
-"""ORQEVA - Exness (MetaTrader 5) bridge.
+﻿"""ORQEVA - Exness (MetaTrader 5) bridge.
 
 The Railway backend cannot reach MetaTrader 5 directly: the MetaTrader5 Python
 package only runs on Windows next to a running MT5 terminal. This service is the
@@ -21,10 +21,14 @@ import math
 import os
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 try:  # Windows-only package; keep the module importable for tests/CI on Linux.
     import MetaTrader5 as mt5
@@ -209,19 +213,37 @@ def terminal_session(login: str, password: str, server: str):
     if not password or not server:
         raise BridgeError("MT5 password and server are required")
 
-    kwargs: dict[str, Any] = {
+    path = os.getenv("MT5_TERMINAL_PATH", "").strip()
+    base: dict[str, Any] = {"timeout": _INIT_TIMEOUT_MS, "portable": False}
+    if path:
+        base["path"] = path
+    login_kwargs: dict[str, Any] = {
+        **base,
         "login": login_int,
         "password": password,
         "server": server,
-        "timeout": _INIT_TIMEOUT_MS,
-        "portable": False,
     }
-    path = os.getenv("MT5_TERMINAL_PATH", "").strip()
-    if path:
-        kwargs["path"] = path
 
     with _LOCK:
-        if not mt.initialize(**kwargs):
+        # Fast path: attach to the terminal the operator is already signed
+        # into. Re-logging into the same account is slow (~30s) and can crash
+        # the terminal session, so only switch accounts when they differ.
+        attached = mt.initialize(**base)
+        if attached:
+            info = mt.account_info()
+            current = int(getattr(info, "login", 0) or 0) if info is not None else 0
+            # The login identifies the account; the server string is only
+            # needed to perform a login. Reuse the signed-in session whenever
+            # the account already matches, even if the typed server differs.
+            if current == login_int:
+                try:
+                    yield mt
+                finally:
+                    mt.shutdown()
+                return
+            mt.shutdown()
+
+        if not mt.initialize(**login_kwargs):
             code, message = mt.last_error()
             raise BridgeError(
                 f"MT5 login failed [{code}]: {message}. Start the Exness terminal, "
@@ -301,7 +323,7 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/validate", dependencies=[Depends(require_token)])
-def validate(body: Credentials) -> dict[str, Any]:
+async def validate(body: Credentials) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             account = _account_payload(mt)
@@ -313,7 +335,7 @@ def validate(body: Credentials) -> dict[str, Any]:
 
 
 @app.post("/account", dependencies=[Depends(require_token)])
-def account(body: Credentials) -> dict[str, Any]:
+async def account(body: Credentials) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return {"ok": True, "account": _account_payload(mt)}
@@ -324,7 +346,7 @@ def account(body: Credentials) -> dict[str, Any]:
 
 
 @app.post("/order", dependencies=[Depends(require_token)])
-def order(body: OrderBody) -> dict[str, Any]:
+async def order(body: OrderBody) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return _send_order(mt, body)
@@ -335,7 +357,7 @@ def order(body: OrderBody) -> dict[str, Any]:
 
 
 @app.post("/close", dependencies=[Depends(require_token)])
-def close(body: CloseBody) -> dict[str, Any]:
+async def close(body: CloseBody) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return _close_positions(mt, body)
@@ -519,3 +541,4 @@ def _close_positions(mt: Any, body: CloseBody) -> dict[str, Any]:
         "tickets": tickets,
         "detail": f"closed {closed_lots:g} lots on {symbol}",
     }
+

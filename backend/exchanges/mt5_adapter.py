@@ -1,6 +1,8 @@
 import importlib
 from typing import Any
 
+import requests
+
 from backend.config import settings
 from backend.exchanges.base import BaseAdapter
 

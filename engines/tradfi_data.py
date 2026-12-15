@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -27,6 +28,13 @@ COOLDOWN = 600  # skip a provider this long after a network failure
 YAHOO_BASE = "https://query1.finance.yahoo.com"
 STOOQ_BASE = "https://stooq.com"
 FRANKFURTER_BASE = "https://api.frankfurter.app"
+MERIDIAN_BASE = os.getenv("MERIDIAN_BASE_URL", "https://api.meridianfxdata.site/api/v1").rstrip("/")
+
+# Internal interval -> Meridian timeframe (docs: M1..MN1).
+_MERIDIAN_INTERVALS = {
+    "1min": "M1", "5min": "M5", "15min": "M15", "30min": "M30",
+    "1h": "H1", "4h": "H4", "1day": "D1", "1week": "W1",
+}
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; ORQEVA/1.0)"}
 
@@ -161,9 +169,39 @@ def _stooq_bars(symbol: str, interval: str, limit: int, market: str) -> list[dic
     return _parse_stooq(r.text, limit)
 
 
-_BAR_PROVIDERS = {"yahoo": _yahoo_bars, "stooq": _stooq_bars}
+def _meridian_symbol(symbol: str, market: str) -> str | None:
+    """Meridian covers FX and metals; canonical symbols carry no slash."""
+    if market not in ("forex", "commodity"):
+        return None
+    return _norm(symbol).replace("/", "") or None
 
-DEFAULT_ORDER = ("yahoo", "stooq")
+
+def _meridian_bars(symbol: str, interval: str, limit: int, market: str) -> list[dict[str, Any]]:
+    key = os.getenv("MERIDIAN_API_KEY", "")
+    tf = _MERIDIAN_INTERVALS.get(interval)
+    msym = _meridian_symbol(symbol, market)
+    if not key or not tf or not msym:
+        return []
+    r = requests.get(
+        f"{MERIDIAN_BASE}/candles",
+        params={"symbol": msym, "timeframe": tf, "price_type": "bid", "limit": limit},
+        headers={**_HEADERS, "X-API-Key": key},
+        timeout=TIMEOUT,
+    )
+    r.raise_for_status()
+    data = r.json() or {}
+    bars = []
+    for c in data.get("candles") or []:
+        try:
+            bars.append(_ohlc(c["time"], c["open"], c["high"], c["low"], c["close"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return bars[-limit:]
+
+
+_BAR_PROVIDERS = {"meridian": _meridian_bars, "yahoo": _yahoo_bars, "stooq": _stooq_bars}
+
+DEFAULT_ORDER = ("meridian", "yahoo", "stooq")
 
 
 def fetch_bars(

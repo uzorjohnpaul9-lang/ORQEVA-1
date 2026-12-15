@@ -152,7 +152,7 @@ export default function ExchangesPage() {
     setTestingId(id);
     setError(null);
     try {
-      const res = await api<{ ok: boolean; detail: string }>(`/api/exchanges/${id}/test`, { method: "POST", token });
+      const res = await api<{ ok: boolean; detail: string }>(`/api/exchanges/${id}/test`, { method: "POST", token, timeoutMs: 90000 });
       setNotice(res.ok ? `Connection OK: ${res.detail}` : `Test failed: ${res.detail}`);
       await refresh();
       if (res.ok) {

@@ -3,9 +3,10 @@
   Register the ORQEVA bridge watchdog as a per-user Scheduled Task at logon.
 
 .DESCRIPTION
-  The watchdog needs the user's MT5 terminal session and the user-level
-  MT5_BRIDGE_TOKEN / Railway CLI login, so it runs interactively at logon
-  rather than as a service.
+  The watchdog needs the user's MT5 terminal session (MT5 only talks to the
+  Python bridge from an interactive desktop), so it runs interactively at
+  logon rather than as a service. The bridge reads its settings from the
+  repo `.env`.
 #>
 [CmdletBinding()]
 param(
@@ -41,7 +42,7 @@ try {
         -Action $action `
         -Trigger $trigger `
         -Settings $settings `
-        -Description "Keeps the Exness MT5 bridge + Cloudflare tunnel alive and syncs the URL to Railway." `
+        -Description "Keeps the MT5 terminal and the local ORQEVA MT5 bridge alive on this VPS." `
         -Force | Out-Null
     Write-Host "registered scheduled task: $TaskName"
     if ($StartNow) {
