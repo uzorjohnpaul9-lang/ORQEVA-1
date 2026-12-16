@@ -175,7 +175,7 @@ async def get_performance(db: SupabaseDB, user_id: str, is_demo: bool | None = N
         equity_curve.append({"label": label, "value": round(START + cum, 2)})
 
         mkt = tr.get("market") or "other"
-        notional = abs(float(tr.get("exit_price") or tr.get("entry_price") or 0) * float(tr["quantity"]))
+        notional = abs(float(tr.get("exit_price") or tr.get("entry_price") or 0) * (tr.get("quantity") or 0))
         allocation[mkt] = allocation.get(mkt, 0.0) + notional
 
     closed = len(trades)
