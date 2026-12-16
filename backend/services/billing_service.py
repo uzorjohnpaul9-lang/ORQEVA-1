@@ -279,17 +279,23 @@ async def get_owned_invoice(db: SupabaseDB, invoice_id: str, user_id: str | None
 
 
 async def submit_tx_ref(db: SupabaseDB, invoice: dict, tx_ref: str) -> dict:
-    await db.update(INVOICES, {"tx_ref": tx_ref[:500]}, where={"id": invoice["id"]})
-    return await db.fetch_one(INVOICES, {"id": invoice["id"]})
+    tx_ref = tx_ref[:500]
+    await db.update(INVOICES, {"tx_ref": tx_ref}, where={"id": invoice["id"]})
+    updated = await db.fetch_one(INVOICES, {"id": invoice["id"]})
+    # PostgREST reads can lag the write; fall back to the known row rather
+    # than returning None (which crashes invoice_view with a 500).
+    return updated or {**invoice, "tx_ref": tx_ref}
 
 
 async def cancel_invoice(db: SupabaseDB, invoice: dict) -> dict:
+    processed_at = now_iso()
     await db.update(
         INVOICES,
-        {"status": "cancelled", "processed_at": now_iso()},
+        {"status": "cancelled", "processed_at": processed_at},
         where={"id": invoice["id"]},
     )
-    return await db.fetch_one(INVOICES, {"id": invoice["id"]})
+    updated = await db.fetch_one(INVOICES, {"id": invoice["id"]})
+    return updated or {**invoice, "status": "cancelled", "processed_at": processed_at}
 
 
 async def _activate_subscription(db: SupabaseDB, invoice: dict) -> None:
