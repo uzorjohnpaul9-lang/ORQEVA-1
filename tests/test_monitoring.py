@@ -102,7 +102,7 @@ def fake_engines(monkeypatch):
 
     def inject(stock_syms, forex_syms, crypto_syms):
         by_bucket = {"stock": stock_syms, "forex": forex_syms, "crypto": crypto_syms}
-        for bucket, mod_name, cls_name, _strategy, _tier, _db_market in engine_service._ENGINE_SPECS:
+        for bucket, mod_name, cls_name, *_rest in engine_service._ENGINE_SPECS:
             syms = by_bucket.get(bucket, [])
             mod = types.ModuleType(mod_name)
             cls = type(cls_name, (), {
@@ -235,7 +235,7 @@ def _patch_all_engines(monkeypatch, run_cycle_by_engine=None, market_hours=True)
     from backend.services import engine_service
 
     run_cycle_by_engine = run_cycle_by_engine or {}
-    for _bucket, mod_name, cls_name, _strategy, _tier, _db_market in engine_service._ENGINE_SPECS:
+    for _bucket, mod_name, cls_name, *_rest in engine_service._ENGINE_SPECS:
         mod = types.ModuleType(mod_name)
         cls = type(cls_name, (), {
             "is_market_hours": lambda self: market_hours,

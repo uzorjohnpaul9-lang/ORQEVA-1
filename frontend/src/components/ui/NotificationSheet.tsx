@@ -121,11 +121,6 @@ export function NotificationSheet({ notif, onClose, token }: NotificationSheetPr
             View Signals
           </Button>
         )}
-        {!isTrade && notif.type === "risk" && (
-          <Button className="w-full" variant="secondary" onClick={() => { onClose(); router.push("/risk"); }}>
-            Go to Risk Management
-          </Button>
-        )}
       </div>
     </Modal>
   );

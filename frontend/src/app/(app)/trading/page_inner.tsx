@@ -305,12 +305,6 @@ export default function TradingPage() {
                 >
                   Trade history
                 </Link>
-                <Link
-                  href="/risk"
-                  className="inline-flex items-center justify-center rounded-lg border border-border bg-bg-tertiary px-4 py-2 text-sm font-medium text-text-primary transition-colors hover:bg-bg-hover"
-                >
-                  Risk settings
-                </Link>
               </div>
             </div>
           </Card>

@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+﻿import type { Metadata } from "next";
 import type { LucideIcon } from "lucide-react";
 import Link from "next/link";
 import {
@@ -33,11 +33,10 @@ import {
   type FeatureValue,
   type Tier,
 } from "@/lib/plans";
-import { TrackRecordLive } from "@/components/marketing/TrackRecordLive";
 
 const siteUrl = "https://orqeva.pages.dev";
 
-const title = "ORQEVA — Signals with context. Execution with guardrails.";
+const title = "ORQEVA â€” Signals with context. Execution with guardrails.";
 const description =
   "Multi-market trading intelligence across forex, US equities, commodities and crypto. ORQEVA pairs structured signals with explicit risk context and paper-first execution.";
 
@@ -169,7 +168,7 @@ const features = [
   {
     icon: Activity,
     title: "Signal engine",
-    body: "Multi-factor setups across trend, momentum, volatility and structure — not single-indicator triggers.",
+    body: "Multi-factor setups across trend, momentum, volatility and structure â€” not single-indicator triggers.",
   },
   {
     icon: ShieldCheck,
@@ -194,7 +193,7 @@ const features = [
   {
     icon: GraduationCap,
     title: "Academy",
-    body: "Short lessons that explain signal logic, invalidation and position sizing — not just outcomes.",
+    body: "Short lessons that explain signal logic, invalidation and position sizing â€” not just outcomes.",
   },
 ];
 
@@ -214,11 +213,11 @@ const confidenceItems = [
 ];
 
 const trackRecordRules = [
-  "Entry, stop and target are fixed when a signal is published — never adjusted after the fact.",
+  "Entry, stop and target are fixed when a signal is published â€” never adjusted after the fact.",
   "A signal resolves when it hits target, hits invalidation, or reaches its stated expiry.",
-  "R-multiple is (exit − entry) ÷ (entry − stop), so every result is comparable across markets.",
+  "R-multiple is (exit âˆ’ entry) Ã· (entry âˆ’ stop), so every result is comparable across markets.",
   "Only live-data signals count toward the public ledger; simulated and unknown-provenance rows are excluded and reported separately.",
-  "Every resolved live signal is appended to the log and the CSV, wins and losses alike — never back-filled or hand-picked.",
+  "Every resolved live signal is appended to the log and the CSV, wins and losses alike â€” never back-filled or hand-picked.",
 ];
 
 const dashboardAreas = [
@@ -276,7 +275,7 @@ const faqs = [
   {
     question: "What does the confidence score actually mean?",
     answer:
-      "It is a 0–100 rank of how cleanly a setup met our criteria. It is not a probability of profit or a win-rate forecast, and it does not set your position size. See the confidence explainer above and judge the score against the published track record.",
+      "It is a 0â€“100 rank of how cleanly a setup met our criteria. It is not a probability of profit or a win-rate forecast, and it does not set your position size. See the confidence explainer above and judge the score against the published track record.",
   },
   {
     question: "Do you publish your results?",
@@ -399,7 +398,7 @@ export default function LandingPage() {
                 <p className="mt-6 max-w-xl text-base leading-7 text-text-secondary sm:text-lg sm:leading-8">
                   ORQEVA reads structure across forex, US equities, commodities
                   and crypto, then frames each opportunity with entry,
-                  invalidation, target and risk — so you can decide with
+                  invalidation, target and risk â€” so you can decide with
                   discipline, not urgency.
                 </p>
 
@@ -439,8 +438,8 @@ export default function LandingPage() {
             </div>
 
             <div className="mt-16 flex flex-col gap-3 border-t border-white/[0.06] pt-6 text-[11px] uppercase tracking-[0.16em] text-text-muted sm:flex-row sm:items-center sm:justify-between">
-              <p>Forex · US equities · Commodities · Digital assets</p>
-              <p>Paper-first · Live only when you enable it</p>
+              <p>Forex Â· US equities Â· Commodities Â· Digital assets</p>
+              <p>Paper-first Â· Live only when you enable it</p>
             </div>
           </div>
         </section>
@@ -481,7 +480,7 @@ export default function LandingPage() {
                 Every signal starts with what could prove it wrong.
               </h2>
               <p className="mt-5 text-base leading-7 text-text-secondary">
-                The workflow moves from observation to action — but only after a
+                The workflow moves from observation to action â€” but only after a
                 setup survives structure, volatility and event-risk filters.
               </p>
               <div className="mt-8 rounded-2xl border border-green/[0.15] bg-green/[0.035] p-5">
@@ -533,7 +532,7 @@ export default function LandingPage() {
               </h2>
               <p className="mt-5 text-base leading-7 text-text-secondary">
                 Confidence is a rank, not a promise. It tells you how cleanly a
-                setup met the engine&rsquo;s filters relative to other setups —
+                setup met the engine&rsquo;s filters relative to other setups â€”
                 nothing more. Two signals can share a score and resolve in
                 opposite directions.
               </p>
@@ -610,12 +609,11 @@ export default function LandingPage() {
                 <p className="mt-5 max-w-2xl text-base leading-7 text-text-secondary">
                   Every signal is timestamped when published and resolved when it
                   reaches target, invalidation or expiry. We publish the complete
-                  live log — wins and losses — with the methodology and a
+                  live log â€” wins and losses â€” with the methodology and a
                   downloadable CSV, so the confidence score can be judged against
                   actual outcomes. Simulated data is excluded.
                 </p>
 
-                <TrackRecordLive />
               </div>
 
               <div className="rounded-2xl border border-white/[0.07] bg-[#0B0E13] p-6 sm:p-7">
@@ -870,7 +868,7 @@ export default function LandingPage() {
                     </div>
                     <p className="mt-1 min-h-5 text-[11px] text-text-muted">
                       {paid
-                        ? `or $${money(PLAN_ANNUAL_PRICES[tier.tier])}/year — save $${money(annualSaving(tier.tier))} vs 12 monthly payments`
+                        ? `or $${money(PLAN_ANNUAL_PRICES[tier.tier])}/year â€” save $${money(annualSaving(tier.tier))} vs 12 monthly payments`
                         : "No card required"}
                     </p>
                     <Link
@@ -1105,7 +1103,7 @@ function FeatureCell({ value }: { value: FeatureValue }) {
   if (value === false) {
     return (
       <span className="inline-flex items-center justify-center">
-        <span aria-hidden="true">—</span>
+        <span aria-hidden="true">â€”</span>
         <span className="sr-only">Not included</span>
       </span>
     );

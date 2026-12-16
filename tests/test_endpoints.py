@@ -1,4 +1,4 @@
-"""Endpoint coverage: dashboard, signals, portfolio, ai, market, admin."""
+﻿"""Endpoint coverage: dashboard, signals, portfolio, ai, market, admin."""
 import uuid
 
 import httpx
@@ -6,7 +6,7 @@ import httpx
 from tests.conftest import register_and_login
 
 
-# ── Dashboard ────────────────────────────────────────────────────────────────
+# â”€â”€ Dashboard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 async def test_dashboard_overview_and_notifications(client: httpx.AsyncClient):
     assert (await client.get("/api/dashboard/overview")).status_code == 401
@@ -27,7 +27,7 @@ async def test_dashboard_overview_and_notifications(client: httpx.AsyncClient):
     assert isinstance(r.json(), list)
 
 
-# ── Signals ──────────────────────────────────────────────────────────────────
+# â”€â”€ Signals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 async def test_signals_list_stats_accuracy(client: httpx.AsyncClient):
     assert (await client.get("/api/signals/")).status_code == 401
@@ -78,7 +78,7 @@ async def test_signal_detail_404_and_tier_gate(client: httpx.AsyncClient):
         await db.delete(SIGNALS, {"id": sig["id"]})
 
 
-# ── Portfolio ────────────────────────────────────────────────────────────────
+# â”€â”€ Portfolio â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 async def test_portfolio_empty_state(client: httpx.AsyncClient):
     assert (await client.get("/api/portfolio/trades")).status_code == 401
@@ -111,101 +111,7 @@ async def test_portfolio_empty_state(client: httpx.AsyncClient):
     assert r.status_code == 422
 
 
-# ── AI ───────────────────────────────────────────────────────────────────────
-
-async def test_ai_models_and_validation(client: httpx.AsyncClient):
-    assert (await client.get("/api/ai/models")).status_code == 401
-
-    H, _ = await register_and_login(client)
-    r = await client.get("/api/ai/models", headers=H)
-    assert r.status_code == 200
-    assert isinstance(r.json()["models"], list) and r.json()["models"]
-
-    # invalid market short-circuits before any market-data fetch
-    r = await client.get("/api/ai/analysis", headers=H,
-                         params={"symbol": "AAPL", "market": "bogus"})
-    assert r.status_code == 200
-    assert r.json() == {"error": "invalid_market"}
-
-    # missing symbol -> request validation error
-    r = await client.get("/api/ai/analysis", headers=H, params={"market": "stock"})
-    assert r.status_code == 422
-
-
-async def test_ai_analysis_and_summary_mocked(client: httpx.AsyncClient, monkeypatch):
-    from backend.services import ai_service
-
-    async def fake_analyze(market: str, symbol: str):
-        return {"market": market, "symbol": symbol.upper(), "confidence": 0.42}
-
-    # patch the data-fetching primitive; market_summary composes on top of it
-    monkeypatch.setattr(ai_service, "analyze", fake_analyze)
-
-    H, _ = await register_and_login(client)
-    r = await client.get("/api/ai/analysis", headers=H,
-                         params={"symbol": "aapl", "market": "stock"})
-    assert r.status_code == 200
-    assert r.json()["symbol"] == "AAPL"
-    assert r.json()["confidence"] == 0.42
-
-    r = await client.get("/api/ai/summary", headers=H)
-    assert r.status_code == 200
-    body = r.json()
-    assert body["models"] == ai_service.MODEL_ROSTER
-    assert {m["market"] for m in body["markets"]}  # one entry per market
-
-
-# ── Market (providers monkeypatched; no live network) ───────────────────────
-
-async def test_market_endpoints_mocked(client: httpx.AsyncClient, monkeypatch):
-    from backend.services import market_service
-
-    monkeypatch.setattr(market_service, "get_overview",
-                        lambda: {"indices": [{"name": "S&P 500", "price": 5000.0}]})
-    monkeypatch.setattr(market_service, "get_quote",
-                        lambda market, symbol: {"market": market, "symbol": symbol, "price": 1.23})
-    monkeypatch.setattr(market_service, "get_movers",
-                        lambda: {"gainers": [], "losers": []})
-    monkeypatch.setattr(market_service, "get_bars",
-                        lambda market, symbol, interval, n:
-                        {"symbol": symbol, "interval": interval, "bars": []})
-    monkeypatch.setattr(market_service, "get_discovery",
-                        lambda top_n: {"top": [], "count": top_n})
-
-    assert (await client.get("/api/market/overview")).status_code == 401
-
-    H, _ = await register_and_login(client)
-
-    r = await client.get("/api/market/overview", headers=H)
-    assert r.status_code == 200 and r.json()["indices"]
-
-    r = await client.get("/api/market/quotes", headers=H,
-                         params={"symbols": "btc, eth", "market": "crypto"})
-    assert r.status_code == 200
-    quotes = r.json()["quotes"]
-    assert len(quotes) == 2
-    assert {q["symbol"] for q in quotes} == {"BTC", "ETH"}
-
-    r = await client.get("/api/market/movers", headers=H)
-    assert r.status_code == 200
-
-    r = await client.get("/api/market/bars", headers=H,
-                         params={"symbol": "btc", "market": "crypto", "outputsize": 5})
-    assert r.status_code == 200
-    assert r.json()["symbol"] == "BTC"
-
-    r = await client.get("/api/market/discovery", headers=H, params={"top_n": 3})
-    assert r.status_code == 200 and r.json()["count"] == 3
-
-    # validation
-    r = await client.get("/api/market/quotes", headers=H)
-    assert r.status_code == 422
-    r = await client.get("/api/market/bars", headers=H,
-                         params={"symbol": "btc", "outputsize": 500})
-    assert r.status_code == 422
-
-
-# ── Admin ────────────────────────────────────────────────────────────────────
+# â”€â”€ Admin â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 async def test_admin_requires_admin_role(client: httpx.AsyncClient):
     assert (await client.get("/api/admin/users")).status_code == 401

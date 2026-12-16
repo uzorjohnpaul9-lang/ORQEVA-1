@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -13,7 +13,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { SignalPulse } from "@/components/ui/SignalPulse";
 import { Stagger, StaggerItem } from "@/components/motion/Reveal";
-import { RichText } from "@/components/learn/RichText";
 import { TelegramAlertsModal } from "@/components/signals/TelegramAlertsModal";
 import { tierLabel } from "@/lib/plans";
 import type {
@@ -71,7 +70,7 @@ function eventLabel(ctx: CalendarEventContext): string {
 }
 
 function fmt(v: number | null | undefined): string {
-  if (v == null) return "—";
+  if (v == null) return "â€”";
   const abs = Math.abs(v);
   if (abs >= 1000) return v.toLocaleString(undefined, { maximumFractionDigits: 2 });
   if (abs >= 1) return v.toFixed(abs >= 100 ? 3 : 4);
@@ -181,8 +180,6 @@ export default function SignalsPage() {
   const [selected, setSelected] = useState<Signal | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string>("");
-  const [explain, setExplain] = useState<string>("");
-  const [explainBusy, setExplainBusy] = useState(false);
   const [watchlist, setWatchlist] = useState<string[] | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -264,7 +261,6 @@ export default function SignalsPage() {
   const openDetail = useCallback(
     async (s: Signal) => {
       setSelected(s);
-      setExplain("");
       if (!token) return;
       try {
         const fresh = await api<Signal>(`/api/signals/${s.id}`, { token });
@@ -276,22 +272,7 @@ export default function SignalsPage() {
     [token]
   );
 
-  const askInstructor = useCallback(async () => {
-    if (!token || !selected) return;
-    setExplainBusy(true);
-    try {
-      const r = await api<{ reply: string }>("/api/learn/explain-signal", {
-        method: "POST",
-        token,
-        body: { signal_id: selected.id },
-      });
-      setExplain(r.reply);
-    } catch {
-      setExplain("Couldn't reach the AI Instructor — please try again.");
-    } finally {
-      setExplainBusy(false);
-    }
-  }, [token, selected]);
+
 
   const watched = useMemo(
     () => new Set((watchlist ?? []).map((s) => s.toUpperCase())),
@@ -468,7 +449,7 @@ export default function SignalsPage() {
         <Card className="border-green/30 bg-green/5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-text-secondary">
-              You&apos;re on the <span className="font-medium text-text-primary">{tierLabel(user?.tier)}</span> plan —
+              You&apos;re on the <span className="font-medium text-text-primary">{tierLabel(user?.tier)}</span> plan â€”
               more signals (stocks, commodities, crypto &amp; memecoins) are locked.
               {(user?.tier || "free").toLowerCase() === "free"
                 ? " Your feed is 5 minutes behind real time."
@@ -499,7 +480,7 @@ export default function SignalsPage() {
                 setSearchOpen(true);
               }}
               onFocus={() => setSearchOpen(true)}
-              placeholder="Search all instruments to add…"
+              placeholder="Search all instruments to addâ€¦"
               aria-label="Search all instruments"
               className="relative z-20 w-full rounded-lg border border-border bg-bg-tertiary py-2 pl-9 pr-3 text-sm text-text-primary placeholder-text-muted outline-none transition-colors focus:border-green/50 focus:ring-1 focus:ring-green/20"
             />
@@ -515,7 +496,7 @@ export default function SignalsPage() {
                   {searchResults.length === 0 ? (
                     <p className="px-3 py-2.5 text-xs text-text-muted">
                       {search.trim()
-                        ? `No instruments match “${search.trim()}”.`
+                        ? `No instruments match â€œ${search.trim()}â€.`
                         : "Every available instrument is already on your watchlist."}
                     </p>
                   ) : (
@@ -769,7 +750,7 @@ export default function SignalsPage() {
                     <span className="text-xs font-mono">{(eff * 100).toFixed(0)}%</span>
                     {s.age_hours != null && s.age_hours > 1 && (
                       <span className="text-[10px] text-text-muted" title="decayed with signal age">
-                        ↓{ageLabel(s.age_hours)}
+                        â†“{ageLabel(s.age_hours)}
                       </span>
                     )}
                   </div>
@@ -867,7 +848,7 @@ export default function SignalsPage() {
       <Card>
         <CardHeader><CardTitle>Historical Signal Accuracy</CardTitle></CardHeader>
         {!accuracy || accuracy.strategies.length === 0 ? (
-          <p className="text-sm text-text-muted">No closed trades yet — accuracy appears as strategies complete trades.</p>
+          <p className="text-sm text-text-muted">No closed trades yet â€” accuracy appears as strategies complete trades.</p>
         ) : (
           <>
             <p className="text-sm text-text-secondary mb-4">
@@ -906,7 +887,7 @@ export default function SignalsPage() {
         )}
       </Card>
 
-      <Modal open={!!selected} onClose={() => setSelected(null)} title={selected ? `${selected.symbol} — Signal Details` : ""}>
+      <Modal open={!!selected} onClose={() => setSelected(null)} title={selected ? `${selected.symbol} â€” Signal Details` : ""}>
         {selected && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -941,7 +922,7 @@ export default function SignalsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium">{validityLabel(selected)}</span>
                 {selected.status === "active" && selected.valid !== false && (
-                  <span className="text-text-muted">Confidence ≥ 50%</span>
+                  <span className="text-text-muted">Confidence â‰¥ 50%</span>
                 )}
               </div>
               <p className="mt-1 text-text-muted">{validityDetail(selected)}</p>
@@ -954,7 +935,7 @@ export default function SignalsPage() {
               </div>
               <div className="min-w-0 bg-bg-tertiary rounded-lg p-3">
                 <p className="text-xs text-text-muted">Strategy</p>
-                <p className="mt-1 break-words font-medium">{selected.strategy ?? "—"}</p>
+                <p className="mt-1 break-words font-medium">{selected.strategy ?? "â€”"}</p>
               </div>
               <div className="min-w-0 bg-bg-tertiary rounded-lg p-3">
                 <p className="text-xs text-text-muted">Stop Loss</p>
@@ -983,7 +964,7 @@ export default function SignalsPage() {
 
             {eventCtx(selected) && (
               <div className="bg-yellow-dim text-yellow text-xs rounded-lg p-3">
-                {eventLabel(eventCtx(selected) as CalendarEventContext)} — this signal may be affected by
+                {eventLabel(eventCtx(selected) as CalendarEventContext)} â€” this signal may be affected by
                 a scheduled event.
               </div>
             )}
@@ -1039,19 +1020,6 @@ export default function SignalsPage() {
                 </div>
               </div>
             )}
-
-            <div className="border-t border-border pt-4">
-              {explain ? (
-                <div className="text-sm bg-bg-tertiary rounded-lg p-3">
-                  <p className="text-xs text-green uppercase mb-2">AI Instructor</p>
-                  <RichText text={explain} />
-                </div>
-              ) : (
-                <Button variant="secondary" size="sm" onClick={askInstructor} disabled={explainBusy} className="w-full">
-                  {explainBusy ? "Thinking…" : "Ask the AI Instructor to explain this signal"}
-                </Button>
-              )}
-            </div>
 
             <p className="text-xs text-text-muted">
               Generated {new Date(selected.created_at).toLocaleString()}

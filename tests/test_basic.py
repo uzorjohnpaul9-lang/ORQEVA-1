@@ -942,8 +942,9 @@ class TestPasswordResetEmail(unittest.TestCase):
     def test_absolute_link_joins_base(self):
         from backend.api.auth import _absolute_link
         from backend.config import settings as st
-        orig = st.APP_BASE_URL
+        orig, orig_front = st.APP_BASE_URL, st.FRONTEND_BASE_URL
         try:
+            st.FRONTEND_BASE_URL = ""
             st.APP_BASE_URL = "https://app.orqeva.test/"
             self.assertEqual(_absolute_link("/reset?token=x"), "https://app.orqeva.test/reset?token=x")
             st.APP_BASE_URL = "https://app.orqeva.test"
@@ -951,7 +952,7 @@ class TestPasswordResetEmail(unittest.TestCase):
             st.APP_BASE_URL = ""
             self.assertEqual(_absolute_link("/reset?token=x"), "/reset?token=x")
         finally:
-            st.APP_BASE_URL = orig
+            st.APP_BASE_URL, st.FRONTEND_BASE_URL = orig, orig_front
 
     def test_send_email_disabled_is_false(self):
         import asyncio
@@ -972,13 +973,14 @@ class TestPasswordResetEmail(unittest.TestCase):
         from backend.db.models import NOTIFICATIONS, PASSWORD_RESET_TOKENS
         db = _FakeResetDB({"id": "u1", "email": "u@test.dev", "is_active": True,
                            "telegram_chat_id": None, "tier": "free"})
-        orig_host, orig_base = st.SMTP_HOST, st.APP_BASE_URL
+        orig_host, orig_base, orig_front = st.SMTP_HOST, st.APP_BASE_URL, st.FRONTEND_BASE_URL
         try:
             st.SMTP_HOST = ""
+            st.FRONTEND_BASE_URL = ""
             st.APP_BASE_URL = "https://app.orqeva.test"
             res = asyncio.run(forgot_password(ForgotRequest(email="u@test.dev"), db=db))
         finally:
-            st.SMTP_HOST, st.APP_BASE_URL = orig_host, orig_base
+            st.SMTP_HOST, st.APP_BASE_URL, st.FRONTEND_BASE_URL = orig_host, orig_base, orig_front
         self.assertEqual(res["status"], "ok")
         self.assertTrue(any(t == PASSWORD_RESET_TOKENS for t, _ in db.inserts))
         notes = [r for t, r in db.inserts if t == NOTIFICATIONS]

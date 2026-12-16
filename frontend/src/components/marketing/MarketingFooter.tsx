@@ -3,7 +3,6 @@ import { SignalPulse } from "@/components/ui/SignalPulse";
 
 const productLinks = [
   { label: "How it works", href: "/#how" },
-  { label: "Track record", href: "/track-record" },
   { label: "Markets", href: "/#markets" },
   { label: "Pricing", href: "/#pricing" },
   { label: "About", href: "/#about" },
@@ -12,7 +11,6 @@ const productLinks = [
 const accountLinks = [
   { label: "Start free", href: "/register" },
   { label: "Sign in", href: "/login" },
-  { label: "Support", href: "/support" },
 ];
 
 const legalLinks = [

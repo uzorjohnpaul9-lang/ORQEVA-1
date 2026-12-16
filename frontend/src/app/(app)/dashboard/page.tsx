@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -18,15 +18,6 @@ const DashboardTour = dynamic(
   { ssr: false }
 );
 
-interface RiskSnapshot {
-  kill_switch_active: boolean;
-  daily_loss_used_pct: number;
-  open_positions: number;
-  max_positions: number;
-  trades_today: number;
-  max_daily_trades: number;
-  risk_score?: string;
-}
 
 interface ExchangeConnection {
   exchange: string;
@@ -61,14 +52,12 @@ function ActionItem({
 export default function OverviewPage() {
   const { token } = useAuth();
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
-  const [risk, setRisk] = useState<RiskSnapshot | null>(null);
   const [unread, setUnread] = useState(0);
   const [connections, setConnections] = useState<ExchangeConnection[]>([]);
 
   useEffect(() => {
     if (!token) return;
     api<DashboardOverview>("/api/dashboard/overview", { token }).then(setOverview).catch(() => {});
-    api<RiskSnapshot>("/api/risk/status", { token }).then(setRisk).catch(() => {});
     api<{ unread_count: number }>("/api/notifications?limit=1", { token })
       .then((body) => setUnread(body.unread_count))
       .catch(() => {});
@@ -78,18 +67,6 @@ export default function OverviewPage() {
   const o = overview;
   const activeConnections = connections.filter((c) => c.is_active).length;
 
-  const riskTone: "green" | "yellow" | "red" | "gray" = !risk
-    ? "gray"
-    : risk.kill_switch_active || risk.daily_loss_used_pct >= 100
-      ? "red"
-      : risk.daily_loss_used_pct >= 80
-        ? "yellow"
-        : "green";
-  const riskValue = !risk
-    ? "Risk status unavailable"
-    : risk.kill_switch_active
-      ? "Kill switch active"
-      : `Daily loss used ${risk.daily_loss_used_pct.toFixed(0)}%`;
 
   return (
     <div className="space-y-6">
@@ -108,7 +85,6 @@ export default function OverviewPage() {
       <Card>
         <CardHeader><CardTitle>Action Center</CardTitle></CardHeader>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <ActionItem href="/risk" label="Risk" value={riskValue} tone={riskTone} />
           <ActionItem
             href="/notifications"
             label="Notifications"
@@ -135,13 +111,13 @@ export default function OverviewPage() {
           href="/portfolio"
           className="rounded-lg border border-border bg-bg-secondary px-4 py-3 text-sm text-text-secondary transition-colors hover:border-green/40 hover:text-text-primary"
         >
-          Review performance and equity curve →
+          Review performance and equity curve â†’
         </Link>
         <Link
           href="/signals"
           className="rounded-lg border border-border bg-bg-secondary px-4 py-3 text-sm text-text-secondary transition-colors hover:border-green/40 hover:text-text-primary"
         >
-          Browse the latest AI signals →
+          Browse the latest AI signals â†’
         </Link>
       </div>
 
@@ -149,3 +125,4 @@ export default function OverviewPage() {
     </div>
   );
 }
+

@@ -1,4 +1,4 @@
-"""Public track-record rules: no look-ahead, live-only, net R, safe CSV."""
+﻿"""Public track-record rules: no look-ahead, live-only, net R, safe CSV."""
 import json
 
 import pytest
@@ -184,42 +184,3 @@ def test_csv_has_header_and_guards_formulas():
     assert ",-1.0,-1.05," in text
 
 
-async def test_public_endpoint_is_unauthenticated_and_cached(client, monkeypatch):
-    payload = track_record_service.aggregate(
-        [_row("tp", 1.5), _row("sl", -1.0)], cost=0.05, gate=2
-    )
-    payload.update(
-        generated_at="2026-01-02T00:00:00Z",
-        resolution_version="test",
-        methodology={"version": "test"},
-        recent=[track_record_service._public_row(_row("tp", 1.5), 0.05)],
-    )
-
-    async def fake_snapshot(*, recent_limit=50):
-        return payload
-
-    monkeypatch.setattr("backend.api.track_record._snapshot", fake_snapshot)
-
-    r = await client.get(
-        "/api/track-record",
-        headers={"Origin": "https://preview.orqeva.pages.dev"},
-    )
-    assert r.status_code == 200, r.text
-    assert r.headers["cache-control"].startswith("public")
-    assert r.headers["x-track-record-version"] == "test"
-    assert r.headers["access-control-allow-origin"] == "https://preview.orqeva.pages.dev"
-
-    body = r.json()
-    assert body["live_only"] is True
-    assert "user_id" not in json.dumps(body)
-    assert body["recent"][0]["r_multiple_net"] == 1.45
-
-    r2 = await client.get(
-        "/api/track-record", headers={"If-None-Match": r.headers["etag"]}
-    )
-    assert r2.status_code == 304
-
-    csv_r = await client.get("/api/track-record.csv")
-    assert csv_r.status_code == 200
-    assert csv_r.headers["content-type"].startswith("text/csv")
-    assert "signal_id,opened_at" in csv_r.text

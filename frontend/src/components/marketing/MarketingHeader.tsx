@@ -8,7 +8,6 @@ import { SignalPulse } from "@/components/ui/SignalPulse";
 const links = [
   { label: "How it works", href: "#how" },
   { label: "Confidence", href: "#confidence" },
-  { label: "Track record", href: "/track-record" },
   { label: "Markets", href: "#markets" },
   { label: "Pricing", href: "#pricing" },
   { label: "FAQ", href: "#faq" },

@@ -80,7 +80,7 @@ const ROUTE_META: Record<string, RouteMeta> = {
   "/portfolio/analytics": { title: "Analytics", section: "Portfolio" },
   "/trading": { title: "Trade" },
   "/trading/automation": { title: "Automation", section: "Trade" },
-  "/risk": { title: "Risk Management" },
+
   "/notifications": { title: "Notifications" },
   "/settings": { title: "Settings" },
   "/billing": { title: "Billing & plans" },
@@ -131,3 +131,4 @@ export const navIconMap: Record<string, string> = {
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4",
   menu: "M4 6h16M4 12h16M4 18h16",
 };
+
