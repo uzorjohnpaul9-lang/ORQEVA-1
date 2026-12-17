@@ -18,16 +18,13 @@ export interface RouteMeta {
 export const primaryNav: NavItem[] = [
   { href: "/dashboard", label: "Overview", icon: "grid", tour: "overview" },
   { href: "/signals", label: "Signals", icon: "zap", tour: "signals" },
-  { href: "/market", label: "Markets", icon: "activity", tour: "markets" },
   { href: "/portfolio", label: "Portfolio", icon: "briefcase", tour: "portfolio" },
   { href: "/trading", label: "Trade", icon: "dollar", tour: "trading" },
-  { href: "/risk", label: "Risk", icon: "shield", tour: "risk" },
 ];
 
 export const mobileTabs: NavItem[] = [
   { href: "/dashboard", label: "Overview", icon: "grid", tour: "overview" },
   { href: "/signals", label: "Signals", icon: "zap", tour: "signals" },
-  { href: "/market", label: "Markets", icon: "activity", tour: "markets" },
   { href: "/portfolio", label: "Portfolio", icon: "briefcase", tour: "portfolio" },
   { href: "__more", label: "More", icon: "menu", tour: "more" },
 ];
@@ -38,28 +35,14 @@ export const accountNav: NavItem[] = [
   { href: "/exchanges", label: "Broker connections", icon: "link" },
 ];
 
-export const resourceNav: NavItem[] = [
-  { href: "/learn", label: "Academy", icon: "book" },
-  { href: "/help", label: "Help & Guide", icon: "question" },
-  { href: "/support", label: "Support", icon: "question" },
-  { href: "/partners", label: "Partner desks", icon: "link" },
-];
-
 export const moreGroups: NavGroup[] = [
   {
     label: "Account",
     items: accountNav,
   },
   {
-    label: "Trade & risk",
-    items: [
-      { href: "/trading/automation", label: "Automation", icon: "sliders" },
-      { href: "/risk", label: "Risk management", icon: "shield" },
-    ],
-  },
-  {
-    label: "Learn & support",
-    items: resourceNav,
+    label: "Trade",
+    items: [{ href: "/trading/automation", label: "Automation", icon: "sliders" }],
   },
 ];
 
@@ -69,28 +52,17 @@ export const adminNavItems: NavItem[] = [
 
 const ROUTE_META: Record<string, RouteMeta> = {
   "/dashboard": { title: "Overview" },
-  "/signals": { title: "AI Signals" },
-  "/market": { title: "Markets" },
-  "/market/charts": { title: "Charts", section: "Markets" },
-  "/market/calendar": { title: "Calendar", section: "Markets" },
-  "/market/analysis": { title: "AI Analysis", section: "Markets" },
+  "/signals": { title: "Signals" },
   "/portfolio": { title: "Portfolio" },
   "/portfolio/positions": { title: "Positions", section: "Portfolio" },
   "/portfolio/history": { title: "History", section: "Portfolio" },
   "/portfolio/analytics": { title: "Analytics", section: "Portfolio" },
   "/trading": { title: "Trade" },
   "/trading/automation": { title: "Automation", section: "Trade" },
-
   "/notifications": { title: "Notifications" },
   "/settings": { title: "Settings" },
   "/billing": { title: "Billing & plans" },
   "/exchanges": { title: "Broker connections" },
-  "/learn": { title: "Academy" },
-  "/learn/glossary": { title: "Glossary", section: "Academy" },
-  "/learn/quiz": { title: "Quiz", section: "Academy" },
-  "/help": { title: "Help & Guide" },
-  "/support": { title: "Support" },
-  "/partners": { title: "Partner desks" },
   "/admin": { title: "Admin" },
 };
 
@@ -131,4 +103,3 @@ export const navIconMap: Record<string, string> = {
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4",
   menu: "M4 6h16M4 12h16M4 18h16",
 };
-

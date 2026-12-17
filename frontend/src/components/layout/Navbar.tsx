@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth";
-import { adminNavItems, getRouteMeta, isNavActive, moreGroups, navIconMap, primaryNav, resourceNav } from "@/lib/nav";
+import { adminNavItems, getRouteMeta, isNavActive, moreGroups, navIconMap, primaryNav } from "@/lib/nav";
 import { ProfileMenu } from "@/components/layout/ProfileMenu";
 import { clsx } from "clsx";
 
@@ -140,33 +140,6 @@ export function Navbar() {
                   </div>
                 </div>
               ))}
-              <div>
-                <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                  Resources
-                </p>
-                <div className="space-y-1">
-                  {resourceNav.map((item) => {
-                    const active = isNavActive(pathname, item.href);
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        onClick={() => setNavOpen(false)}
-                        aria-current={active ? "page" : undefined}
-                        className={clsx(
-                          "flex items-center gap-2.5 rounded-lg px-2 py-2 text-sm transition-colors",
-                          active ? "bg-green/10 text-green" : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-                        )}
-                      >
-                        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" d={navIconMap[item.icon]} />
-                        </svg>
-                        {item.label}
-                      </Link>
-                    );
-                  })}
-                </div>
-              </div>
             </div>
           </div>
         </div>

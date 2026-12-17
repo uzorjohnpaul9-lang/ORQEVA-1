@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth";
-import { accountNav, adminNavItems, navIconMap, resourceNav } from "@/lib/nav";
+import { accountNav, adminNavItems, navIconMap } from "@/lib/nav";
 import { tierBadgeVariant, tierLabel } from "@/lib/plans";
 import { Badge } from "@/components/ui/Badge";
 
@@ -98,18 +98,13 @@ export function ProfileMenu() {
             ))}
           </div>
 
-          <div className="border-t border-border py-1">
-            <p className="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-              Resources
-            </p>
-            {resourceNav.map((item) => (
-              <MenuLink key={item.href} {...item} onNavigate={() => setOpen(false)} />
-            ))}
-            {user?.is_admin &&
-              adminNavItems.map((item) => (
+          {user?.is_admin && (
+            <div className="border-t border-border py-1">
+              {adminNavItems.map((item) => (
                 <MenuLink key={item.href} {...item} onNavigate={() => setOpen(false)} />
               ))}
-          </div>
+            </div>
+          )}
 
           <div className="border-t border-border py-1">
             <button
