@@ -2,128 +2,183 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Skeleton } from "@/components/ui/Skeleton";
- // import { EventBanner } from "@/components/calendar/EventBanner";
+import { EmptyState } from "@/components/ui/EmptyState";
 import type { DashboardOverview } from "@/lib/types";
 
-const DashboardTour = dynamic(
-  () =>
-    import("@/components/onboarding/DashboardTour").then(
-      (module) => module.DashboardTour
-    ),
-  { ssr: false }
-);
-
-
-interface ExchangeConnection {
-  exchange: string;
-  is_active: boolean;
+interface AccuracyResponse {
+  overall: { closed_trades: number; win_rate: number; total_pnl: number };
 }
 
-function ActionItem({
-  href,
-  label,
-  value,
-  tone,
-}: {
-  href: string;
-  label: string;
-  value: string;
-  tone: "green" | "yellow" | "red" | "gray";
-}) {
-  return (
-    <Link
-      href={href}
-      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-bg-tertiary px-3 py-3 transition-colors hover:bg-bg-hover"
-    >
-      <span className="min-w-0">
-        <span className="block text-xs text-text-muted">{label}</span>
-        <span className="mt-0.5 block truncate text-sm font-medium">{value}</span>
-      </span>
-      <Badge variant={tone} dot>{tone === "green" ? "OK" : tone === "gray" ? "VIEW" : "CHECK"}</Badge>
-    </Link>
-  );
+interface AutoTradeEntry {
+  id: string;
+  symbol: string;
+  market: string;
+  direction: string;
+  confidence: number | null;
+  quantity: number | null;
+  entry_price: number | null;
+  route: string;
+  status: string;
+  reason: string | null;
+  trade_id: string | null;
+  created_at: string;
 }
+
+function money(value: number, digits = 2): string {
+  return `$${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
+function signedMoney(value: number): string {
+  return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function timeAgo(iso: string): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const seconds = Math.max(1, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function statusVariant(status: string): "green" | "red" | "yellow" | "gray" {
+  const s = (status || "").toLowerCase();
+  if (["executed", "filled", "placed", "success", "open"].includes(s)) return "green";
+  if (["skipped", "pending"].includes(s)) return "yellow";
+  if (["failed", "error", "rejected"].includes(s)) return "red";
+  return "gray";
+}
+
+const shortcuts = [
+  { href: "/portfolio", label: "Portfolio", hint: "Equity, positions and history" },
+  { href: "/trading/automation", label: "Automation", hint: "Auto-trade settings and routing" },
+  { href: "/exchanges", label: "Broker connections", hint: "MT5 and exchange credentials" },
+];
 
 export default function OverviewPage() {
   const { token } = useAuth();
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
-  const [unread, setUnread] = useState(0);
-  const [connections, setConnections] = useState<ExchangeConnection[]>([]);
+  const [accuracy, setAccuracy] = useState<AccuracyResponse | null>(null);
+  const [trades, setTrades] = useState<AutoTradeEntry[]>([]);
+  const [tradesLoaded, setTradesLoaded] = useState(false);
 
   useEffect(() => {
     if (!token) return;
     api<DashboardOverview>("/api/dashboard/overview", { token }).then(setOverview).catch(() => {});
-    api<{ unread_count: number }>("/api/notifications?limit=1", { token })
-      .then((body) => setUnread(body.unread_count))
-      .catch(() => {});
-    api<ExchangeConnection[]>("/api/exchanges", { token }).then(setConnections).catch(() => {});
+    api<AccuracyResponse>("/api/signals/accuracy", { token }).then(setAccuracy).catch(() => {});
+    api<{ entries: AutoTradeEntry[] }>("/api/auto-trade/log?limit=5", { token })
+      .then((res) => setTrades(res.entries ?? []))
+      .catch(() => {})
+      .finally(() => setTradesLoaded(true));
   }, [token]);
 
-  const o = overview;
-  const activeConnections = connections.filter((c) => c.is_active).length;
-
+  const pnl = overview?.total_pnl ?? 0;
 
   return (
     <div className="space-y-6">
-      {/* <EventBanner /> */}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Portfolio Value" value={o ? `$${o.portfolio_value.toLocaleString()}` : <Skeleton className="h-7 w-24" />} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Total P&L"
-          value={o ? `${o.total_pnl >= 0 ? "+" : "-"}$${Math.abs(o.total_pnl).toLocaleString()}` : <Skeleton className="h-7 w-24" />}
+          label="Balance"
+          value={overview ? money(overview.portfolio_value) : <Skeleton className="h-7 w-28" />}
+          change={overview ? `${overview.open_trades} open trade${overview.open_trades === 1 ? "" : "s"}` : undefined}
         />
-        <StatCard label="Open Positions" value={o ? o.open_trades.toString() : <Skeleton className="h-7 w-12" />} />
-        <StatCard label="Active Signals" value={o ? o.active_signals.toString() : <Skeleton className="h-7 w-12" />} />
+        <StatCard
+          label="P&L"
+          value={overview ? signedMoney(pnl) : <Skeleton className="h-7 w-24" />}
+          change={overview && pnl !== 0 ? (pnl >= 0 ? "In profit" : "In drawdown") : undefined}
+          changeTone={pnl >= 0 ? "up" : "down"}
+        />
+        <StatCard
+          label="Win rate"
+          value={overview ? `${overview.win_rate}%` : <Skeleton className="h-7 w-16" />}
+          change={overview ? `${overview.active_signals} active signals` : undefined}
+        />
+        <StatCard
+          label="Signal accuracy"
+          value={accuracy ? `${accuracy.overall.win_rate}%` : <Skeleton className="h-7 w-16" />}
+          change={accuracy ? `${accuracy.overall.closed_trades} closed trades` : undefined}
+        />
       </div>
 
       <Card>
-        <CardHeader><CardTitle>Action Center</CardTitle></CardHeader>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <ActionItem
-            href="/notifications"
-            label="Notifications"
-            value={unread > 0 ? `${unread} unread` : "All caught up"}
-            tone={unread > 0 ? "yellow" : "green"}
+        <CardHeader>
+          <CardTitle>Last 5 auto trades</CardTitle>
+          <Link
+            href="/trading/automation"
+            className="text-xs text-text-muted transition-colors hover:text-text-primary"
+          >
+            View automation
+          </Link>
+        </CardHeader>
+        {!tradesLoaded ? (
+          <div className="space-y-3">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <Skeleton className="h-5 w-12 rounded-full" />
+                  <div className="space-y-1.5">
+                    <Skeleton className="h-3.5 w-24" />
+                    <Skeleton className="h-2.5 w-40" />
+                  </div>
+                </div>
+                <Skeleton className="h-5 w-16 rounded-full" />
+              </div>
+            ))}
+          </div>
+        ) : trades.length === 0 ? (
+          <EmptyState
+            title="No auto trades yet"
+            description="When a signal fires and auto-trade is enabled, the routed orders and their outcomes appear here."
           />
-          <ActionItem
-            href="/exchanges"
-            label="Broker connections"
-            value={activeConnections > 0 ? `${activeConnections} active` : "No active broker"}
-            tone={activeConnections > 0 ? "green" : "red"}
-          />
-          <ActionItem
-            href="/portfolio/positions"
-            label="Open positions"
-            value={o ? `${o.open_trades} open` : "..."}
-            tone="gray"
-          />
-        </div>
+        ) : (
+          <ul className="divide-y divide-border/60">
+            {trades.map((t) => {
+              const side = (t.direction || "").toLowerCase();
+              return (
+                <li key={t.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Badge variant={side === "sell" || side === "short" ? "red" : "green"}>
+                      {side ? side.toUpperCase() : "?"}
+                    </Badge>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{t.symbol}</p>
+                      <p className="truncate text-[11px] text-text-muted">
+                        {t.route} route · {timeAgo(t.created_at)}
+                        {t.reason ? ` · ${t.reason}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <Badge variant={statusVariant(t.status)}>{t.status || "unknown"}</Badge>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </Card>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Link
-          href="/portfolio"
-          className="rounded-lg border border-border bg-bg-secondary px-4 py-3 text-sm text-text-secondary transition-colors hover:border-green/40 hover:text-text-primary"
-        >
-          Review performance and equity curve â†’
-        </Link>
-        <Link
-          href="/signals"
-          className="rounded-lg border border-border bg-bg-secondary px-4 py-3 text-sm text-text-secondary transition-colors hover:border-green/40 hover:text-text-primary"
-        >
-          Browse the latest AI signals â†’
-        </Link>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {shortcuts.map((s) => (
+          <Link
+            key={s.href}
+            href={s.href}
+            className="rounded-xl border border-border bg-bg-secondary px-4 py-3 transition-colors hover:border-green/40 hover:bg-bg-hover"
+          >
+            <p className="text-sm font-medium text-text-primary">{s.label}</p>
+            <p className="mt-0.5 text-xs text-text-muted">{s.hint}</p>
+          </Link>
+        ))}
       </div>
-
-      <DashboardTour />
     </div>
   );
 }
-

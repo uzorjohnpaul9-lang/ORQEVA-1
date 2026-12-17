@@ -32,8 +32,8 @@ export function CardTitle({ children }: { children: ReactNode }) {
   return <h3 className="text-sm font-semibold tracking-wide text-text-primary">{children}</h3>;
 }
 
-export function StatCard({ label, value, change, icon }: { label: string; value: ReactNode; change?: string; icon?: ReactNode }) {
-  const isPositive = change && !change.startsWith("-");
+export function StatCard({ label, value, change, changeTone, icon }: { label: string; value: ReactNode; change?: string; changeTone?: "up" | "down"; icon?: ReactNode }) {
+  const isPositive = changeTone ? changeTone === "up" : change && !change.startsWith("-");
   return (
     <Card>
       <div className="flex items-start justify-between gap-3">
