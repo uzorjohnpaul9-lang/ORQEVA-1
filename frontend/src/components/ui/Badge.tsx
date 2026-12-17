@@ -17,7 +17,7 @@ const variants = {
 
 export function Badge({ variant = "gray", children, dot }: BadgeProps) {
   return (
-    <span className={clsx("inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium", variants[variant])}>
+    <span className={clsx("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ring-1 ring-inset ring-current/10", variants[variant])}>
       {dot && <span className={clsx("w-1.5 h-1.5 rounded-full animate-pulse-dot", `bg-current`)} />}
       {children}
     </span>

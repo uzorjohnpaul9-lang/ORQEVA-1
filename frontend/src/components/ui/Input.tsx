@@ -12,7 +12,7 @@ export function Input({ label, error, className, ...props }: InputProps) {
       {label && <label className="block text-sm font-medium text-text-secondary">{label}</label>}
       <input
         className={clsx(
-          "w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-sm text-text-primary placeholder-text-muted outline-none focus:border-green/50 focus:ring-1 focus:ring-green/20 transition-colors",
+          "w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-sm text-text-primary placeholder-text-muted outline-none transition-colors focus:border-green/50 focus:ring-2 focus:ring-green/15",
           error && "border-red/50",
           className
         )}

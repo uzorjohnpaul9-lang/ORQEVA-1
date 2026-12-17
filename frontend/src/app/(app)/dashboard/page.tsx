@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
+import { Skeleton } from "@/components/ui/Skeleton";
  // import { EventBanner } from "@/components/calendar/EventBanner";
 import type { DashboardOverview } from "@/lib/types";
 
@@ -73,13 +74,13 @@ export default function OverviewPage() {
       {/* <EventBanner /> */}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Portfolio Value" value={o ? `$${o.portfolio_value.toLocaleString()}` : "..."} />
+        <StatCard label="Portfolio Value" value={o ? `$${o.portfolio_value.toLocaleString()}` : <Skeleton className="h-7 w-24" />} />
         <StatCard
           label="Total P&L"
-          value={o ? `${o.total_pnl >= 0 ? "+" : "-"}$${Math.abs(o.total_pnl).toLocaleString()}` : "..."}
+          value={o ? `${o.total_pnl >= 0 ? "+" : "-"}$${Math.abs(o.total_pnl).toLocaleString()}` : <Skeleton className="h-7 w-24" />}
         />
-        <StatCard label="Open Positions" value={o ? o.open_trades.toString() : "..."} />
-        <StatCard label="Active Signals" value={o ? o.active_signals.toString() : "..."} />
+        <StatCard label="Open Positions" value={o ? o.open_trades.toString() : <Skeleton className="h-7 w-12" />} />
+        <StatCard label="Active Signals" value={o ? o.active_signals.toString() : <Skeleton className="h-7 w-12" />} />
       </div>
 
       <Card>

@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -6,6 +6,8 @@ import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { LineChart } from "@/components/charts/LineChart";
 import { DonutChart } from "@/components/charts/DonutChart";
 import { api } from "@/lib/api";
@@ -162,7 +164,7 @@ export default function PortfolioPerformancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Performance</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Performance</h1>
           <p className="text-sm text-text-secondary mt-1">Realized performance, broker balances and allocation</p>
         </div>
         <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-tertiary p-1">
@@ -225,7 +227,7 @@ export default function PortfolioPerformancePage() {
                       {a.is_stale && <Badge variant="yellow">STALE</Badge>}
                     </div>
                     <p className="mt-1 text-xs text-text-muted">
-                      Updated {a.captured_at ? new Date(a.captured_at).toLocaleString() : "—"}
+                      Updated {a.captured_at ? new Date(a.captured_at).toLocaleString() : "â€”"}
                     </p>
                   </div>
                   <div className="grid grid-cols-3 gap-4 text-right text-sm sm:gap-8">
@@ -307,7 +309,22 @@ export default function PortfolioPerformancePage() {
         </Card>
       ) : null}
 
-      {loading && <p className="text-sm text-text-muted">Loading portfolio...</p>}
+      {loading && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Card key={i}>
+                <Skeleton className="h-3 w-20" />
+                <Skeleton className="mt-3 h-7 w-28" />
+              </Card>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card className="lg:col-span-2"><Skeleton className="h-56 w-full" /></Card>
+            <Card><Skeleton className="h-56 w-full" /></Card>
+          </div>
+        </div>
+      )}
       {!loading && !error && perf && (
         <>
           <div>
@@ -350,7 +367,7 @@ export default function PortfolioPerformancePage() {
                   }}
                 />
               ) : (
-                <p className="text-sm text-text-muted py-8 text-center">No closed trades yet.</p>
+                <EmptyState title="No closed trades yet" description="The equity curve appears once your first trade closes." />
               )}
             </Card>
 
@@ -365,7 +382,7 @@ export default function PortfolioPerformancePage() {
                   colors={DONUT_COLORS}
                 />
               ) : (
-                <p className="text-sm text-text-muted py-8 text-center">No allocation data.</p>
+                <EmptyState title="No allocation data" description="Allocation by market shows after your first positions." />
               )}
             </Card>
           </div>

@@ -123,7 +123,7 @@ export default function TradingPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Trading</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Trading</h1>
           <p className="text-sm text-text-secondary mt-1">
             {mode === "demo"
               ? "Practice with a virtual balance - no real money at risk"

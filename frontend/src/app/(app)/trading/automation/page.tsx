@@ -315,7 +315,7 @@ export default function AutoTradePage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">AI Auto-Trade</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">AI Auto-Trade</h1>
         <p className="text-sm text-text-secondary mt-1">
           Let the engine run your trades - every signal it publishes can be opened for you automatically.
         </p>
@@ -356,21 +356,21 @@ export default function AutoTradePage() {
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                     <div>
-                      <p className="text-text-muted">Equity</p>
+                      <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Equity</p>
                       <p className="font-mono text-lg">{money(displayAccount.equity, displayAccount.currency)}</p>
                     </div>
                     <div>
-                      <p className="text-text-muted">Balance</p>
+                      <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Balance</p>
                       <p className="font-mono text-lg">{money(displayAccount.balance, displayAccount.currency)}</p>
                     </div>
                     <div>
-                      <p className="text-text-muted">Unrealized P&amp;L</p>
+                      <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Unrealized P&amp;L</p>
                       <p className={`font-mono text-lg ${(displayAccount.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
                         {money(displayAccount.unrealized_pl, displayAccount.currency)}
                       </p>
                     </div>
                     <div>
-                      <p className="text-text-muted">Open positions</p>
+                      <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Open positions</p>
                       <p className="font-mono text-lg">{displayAccount.open_positions ?? "-"}</p>
                     </div>
                   </div>

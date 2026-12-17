@@ -20,7 +20,7 @@ export function DataTable<T extends { id: string }>({ columns, data, onRowClick 
         <thead>
           <tr className="border-b border-border">
             {columns.map((col) => (
-              <th key={col.key} className={clsx("text-left text-xs font-medium text-text-muted uppercase tracking-wider py-3 px-4", col.className)}>
+              <th key={col.key} className={clsx("text-left text-[11px] font-semibold text-text-muted uppercase tracking-[0.08em] py-3 px-4", col.className)}>
                 {col.header}
               </th>
             ))}
@@ -31,10 +31,10 @@ export function DataTable<T extends { id: string }>({ columns, data, onRowClick 
             <tr
               key={item.id}
               onClick={() => onRowClick?.(item)}
-              className={clsx("border-b border-border/50 transition-colors", onRowClick && "cursor-pointer hover:bg-bg-hover")}
+              className={clsx("border-b border-border/40 last:border-0 transition-colors", onRowClick && "cursor-pointer hover:bg-bg-hover")}
             >
               {columns.map((col) => (
-                <td key={col.key} className={clsx("py-3 px-4", col.className)}>
+                <td key={col.key} className={clsx("py-3 px-4 tabular-nums", col.className)}>
                   {col.render(item)}
                 </td>
               ))}

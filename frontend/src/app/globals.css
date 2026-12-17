@@ -1,16 +1,16 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg-primary: #0F1117;
-  --color-bg-secondary: #1A1D26;
-  --color-bg-tertiary: #232734;
-  --color-bg-hover: #2A2E3A;
-  --color-border: #2D3142;
-  --color-border-light: #3A3F52;
+  --color-bg-primary: #0B0D12;
+  --color-bg-secondary: #12151D;
+  --color-bg-tertiary: #1A1E29;
+  --color-bg-hover: #232838;
+  --color-border: #252A38;
+  --color-border-light: #333A4A;
 
-  --color-text-primary: #F0F2F5;
-  --color-text-secondary: #8B8FA3;
-  --color-text-muted: #5A5E72;
+  --color-text-primary: #EDEFF4;
+  --color-text-secondary: #9CA3B8;
+  --color-text-muted: #626981;
 
   --color-green: #00D68F;
   --color-green-dim: rgba(0, 214, 143, 0.15);
@@ -56,8 +56,18 @@
 
 body {
   background-color: var(--color-bg-primary);
+  background-image: radial-gradient(1100px 520px at 75% -10%, rgba(0, 214, 143, 0.045), transparent 65%);
+  background-attachment: fixed;
   color: var(--color-text-primary);
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--color-green-dim);
+  color: var(--color-text-primary);
 }
 
 @keyframes loadingbar {

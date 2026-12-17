@@ -13,9 +13,9 @@ export function Card({ children, className, padding = true, interactive = false 
   return (
     <div
       className={clsx(
-        "bg-bg-secondary border border-border rounded-xl transition-[transform,border-color,box-shadow] duration-200 ease-out",
+        "relative bg-bg-secondary border border-border rounded-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] transition-[transform,border-color,box-shadow] duration-200 ease-out",
         padding && "p-5",
-        interactive && "hover:-translate-y-0.5 hover:border-border-light hover:shadow-lg hover:shadow-black/20",
+        interactive && "hover:-translate-y-0.5 hover:border-border-light hover:shadow-lg hover:shadow-black/30",
         className
       )}
     >
@@ -25,28 +25,33 @@ export function Card({ children, className, padding = true, interactive = false 
 }
 
 export function CardHeader({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={clsx("flex items-center justify-between mb-4", className)}>{children}</div>;
+  return <div className={clsx("flex items-center justify-between gap-3 mb-4", className)}>{children}</div>;
 }
 
 export function CardTitle({ children }: { children: ReactNode }) {
-  return <h3 className="text-sm font-semibold text-text-primary">{children}</h3>;
+  return <h3 className="text-sm font-semibold tracking-wide text-text-primary">{children}</h3>;
 }
 
-export function StatCard({ label, value, change, icon }: { label: string; value: string; change?: string; icon?: ReactNode }) {
+export function StatCard({ label, value, change, icon }: { label: string; value: ReactNode; change?: string; icon?: ReactNode }) {
   const isPositive = change && !change.startsWith("-");
   return (
     <Card>
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-xs text-text-muted uppercase tracking-wider">{label}</p>
-          <p className="text-2xl font-bold mt-1">{value}</p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">{label}</p>
+          <p className="mt-1.5 truncate text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
           {change && (
-            <p className={clsx("text-xs mt-1 font-medium", isPositive ? "text-green" : "text-red")}>
+            <p
+              className={clsx(
+                "mt-2 inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums",
+                isPositive ? "bg-green-dim text-green" : "bg-red-dim text-red"
+              )}
+            >
               {change}
             </p>
           )}
         </div>
-        {icon && <div className="text-text-muted">{icon}</div>}
+        {icon && <div className="shrink-0 text-text-muted/80">{icon}</div>}
       </div>
     </Card>
   );

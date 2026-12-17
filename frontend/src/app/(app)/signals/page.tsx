@@ -12,6 +12,8 @@ import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { SignalPulse } from "@/components/ui/SignalPulse";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Stagger, StaggerItem } from "@/components/motion/Reveal";
 import { TelegramAlertsModal } from "@/components/signals/TelegramAlertsModal";
 import { tierLabel } from "@/lib/plans";
@@ -144,23 +146,23 @@ function confColor(c: number): string {
 
 function SignalCardSkeleton() {
   return (
-    <Card className="animate-pulse">
+    <Card>
       <div className="flex items-start justify-between mb-3">
         <div className="space-y-2">
-          <div className="h-4 w-24 rounded bg-bg-tertiary" />
-          <div className="h-3 w-16 rounded bg-bg-tertiary" />
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-3 w-16" />
         </div>
-        <div className="h-5 w-14 rounded bg-bg-tertiary" />
+        <Skeleton className="h-5 w-14 rounded-full" />
       </div>
       <div className="grid grid-cols-3 gap-3">
         {Array.from({ length: 3 }).map((_, i) => (
           <div key={i} className="space-y-1.5">
-            <div className="h-2.5 w-10 mx-auto rounded bg-bg-tertiary" />
-            <div className="h-3.5 w-16 mx-auto rounded bg-bg-tertiary" />
+            <Skeleton className="h-2.5 w-10 mx-auto" />
+            <Skeleton className="h-3.5 w-16 mx-auto" />
           </div>
         ))}
       </div>
-      <div className="mt-3 h-2.5 w-32 rounded bg-bg-tertiary" />
+      <Skeleton className="mt-3 h-2.5 w-32" />
     </Card>
   );
 }
@@ -421,7 +423,7 @@ export default function SignalsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h1 className="text-2xl font-bold">AI Signals</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">AI Signals</h1>
           {live && <SignalPulse size={26} rings={2} />}
         </div>
         <div className="flex items-center gap-2">
@@ -612,12 +614,14 @@ export default function SignalsPage() {
       ) : (
       <Stagger className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {filtered.length === 0 && (
-          <Card>
-            <p className="text-sm text-text-muted">
-              {!watchlist || watchlist.length === 0
+          <Card className="md:col-span-2 xl:col-span-3">
+            <EmptyState
+              icon={<Search className="h-6 w-6" />}
+              title="No signals to show"
+              description={!watchlist || watchlist.length === 0
                 ? "Add instruments to your watchlist to see their signals."
                 : "No signals match your watchlist and filters yet. Add more instruments or wait for the next engine scan."}
-            </p>
+            />
           </Card>
         )}
         {filtered.map((s) => {
