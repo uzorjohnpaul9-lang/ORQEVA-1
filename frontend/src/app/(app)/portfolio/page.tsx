@@ -152,6 +152,11 @@ export default function PortfolioPerformancePage() {
     (point) => point.equity !== null || point.balance !== null
   );
   const selectedLabel = accounts?.accounts.find((a) => a.connection_id === selectedAccount);
+  // The authoritative portfolio balance is the broker's live balance; the
+  // ORQEVA ledger (starting value + realized P&L) is shown only in Demo mode
+  // or when no broker account is connected.
+  const brokerTotals =
+    ledger !== "demo" && accounts && accounts.totals.accounts > 0 ? accounts.totals : null;
 
   return (
     <div className="space-y-6">
@@ -308,14 +313,20 @@ export default function PortfolioPerformancePage() {
           <div>
             <h2 className="text-lg font-semibold">Strategy Performance</h2>
             <p className="text-sm text-text-secondary mt-1">
-              ORQEVA-recorded trades. Broker balances above come from the venue and are not part of this ledger.
+              Your portfolio balance is read directly from the connected broker.
+              Win rate, trades and P&amp;L below are ORQEVA-recorded results.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
-              label="Portfolio Value"
-              value={`$${perf.portfolio_value.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+              label="Portfolio Balance"
+              value={
+                brokerTotals
+                  ? money(brokerTotals.balance, brokerTotals.currency)
+                  : `$${perf.portfolio_value.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
+              }
+              change={brokerTotals ? "From connected broker" : "No broker connected — ORQEVA ledger"}
             />
             <StatCard label="Win Rate" value={`${perf.win_rate}%`} change={`${perf.wins}W / ${perf.losses}L`} />
             <StatCard label="Closed Trades" value={(perf.wins + perf.losses).toString()} />

@@ -7,7 +7,7 @@ from backend.db.supabase import SupabaseDB
 from backend.auth import get_current_user
 from backend.middleware.rate_limiter import check_rate_limit
 from backend.middleware.cache import cache
-from backend.services import trade_service
+from backend.services import account_snapshot_service, trade_service
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -37,6 +37,17 @@ async def dashboard_overview(
     total_trades = len(pnl_rows)
     wins = sum(1 for r in pnl_rows if (r.get("pnl") or 0) > 0)
     starting = await trade_service.get_starting_balance(db, user["id"], bool(is_demo))
+    # Prefer the broker's live balance so the dashboard matches the venue. The
+    # ORQEVA ledger (starting value + realized P&L) is only a fallback.
+    portfolio_value = round(starting + total_pnl, 2)
+    if not is_demo:
+        try:
+            overview = await account_snapshot_service.account_overview(db, user["id"])
+            totals = overview.get("totals") or {}
+            if totals.get("accounts") and totals.get("balance") is not None:
+                portfolio_value = round(float(totals["balance"]), 2)
+        except Exception:
+            pass
 
     result = DashboardOverview(
         total_signals=total_signals,
@@ -44,7 +55,7 @@ async def dashboard_overview(
         open_trades=open_trades,
         total_pnl=round(total_pnl, 2),
         win_rate=round((wins / total_trades * 100) if total_trades > 0 else 0.0, 1),
-        portfolio_value=round(starting + total_pnl, 2),
+        portfolio_value=portfolio_value,
     )
     cache.set(cache_key, result, ttl=15)
     return result

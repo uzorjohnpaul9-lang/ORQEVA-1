@@ -323,7 +323,7 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/validate", dependencies=[Depends(require_token)])
-async def validate(body: Credentials) -> dict[str, Any]:
+def validate(body: Credentials) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             account = _account_payload(mt)
@@ -335,7 +335,7 @@ async def validate(body: Credentials) -> dict[str, Any]:
 
 
 @app.post("/account", dependencies=[Depends(require_token)])
-async def account(body: Credentials) -> dict[str, Any]:
+def account(body: Credentials) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return {"ok": True, "account": _account_payload(mt)}
@@ -346,7 +346,7 @@ async def account(body: Credentials) -> dict[str, Any]:
 
 
 @app.post("/order", dependencies=[Depends(require_token)])
-async def order(body: OrderBody) -> dict[str, Any]:
+def order(body: OrderBody) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return _send_order(mt, body)
@@ -357,7 +357,7 @@ async def order(body: OrderBody) -> dict[str, Any]:
 
 
 @app.post("/close", dependencies=[Depends(require_token)])
-async def close(body: CloseBody) -> dict[str, Any]:
+def close(body: CloseBody) -> dict[str, Any]:
     try:
         with terminal_session(body.login, body.password, body.resolved_server()) as mt:
             return _close_positions(mt, body)
