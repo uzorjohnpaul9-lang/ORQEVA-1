@@ -1,17 +1,64 @@
 ﻿"use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Card, CardHeader, CardTitle, StatCard } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
-import type { DashboardOverview } from "@/lib/types";
+import type {
+  BrokerAccountsOverview,
+  DashboardOverview,
+  PortfolioPerformance,
+} from "@/lib/types";
 
 interface AccuracyResponse {
   overall: { closed_trades: number; win_rate: number; total_pnl: number };
+}
+
+interface ExchangeConn {
+  id: string;
+  exchange: string;
+  display_name?: string;
+  markets?: string[];
+  is_paper: boolean;
+  is_active: boolean;
+  key_masked?: string;
+  connected_at?: string | null;
+  last_checked?: string | null;
+}
+
+interface BrokerSnapshot {
+  account_id?: string;
+  account_number?: string;
+  account_name?: string;
+  server?: string | null;
+  currency?: string;
+  environment?: string | null;
+  balance?: number;
+  equity?: number;
+  unrealized_pl?: number;
+  margin_free?: number;
+  leverage?: number | null;
+  open_trade_count?: number;
+}
+
+interface SnapshotState {
+  loading: boolean;
+  error?: string;
+  data?: BrokerSnapshot;
+}
+
+interface AdapterMeta {
+  name: string;
+  display_name: string;
+  needs_server?: boolean;
+  key_label?: string;
+  server_label?: string;
 }
 
 interface AutoTradeEntry {
@@ -29,15 +76,28 @@ interface AutoTradeEntry {
   created_at: string;
 }
 
-function money(value: number, digits = 2): string {
-  return `$${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+type Mode = "demo" | "live";
+
+function formatAmount(value: number, currency: string): string {
+  if (!currency || currency === "MIXED") {
+    return `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${
+      currency === "MIXED" ? " (mixed)" : ""
+    }`;
+  }
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+  }
 }
 
-function signedMoney(value: number): string {
-  return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+function signedAmount(value: number, currency: string): string {
+  return `${value >= 0 ? "+" : "-"}${formatAmount(Math.abs(value), currency)}`;
 }
 
 function timeAgo(iso: string): string {
@@ -60,64 +120,520 @@ function statusVariant(status: string): "green" | "red" | "yellow" | "gray" {
   return "gray";
 }
 
-const shortcuts = [
-  { href: "/portfolio", label: "Portfolio", hint: "Equity, positions and history" },
-  { href: "/trading/automation", label: "Automation", hint: "Auto-trade settings and routing" },
-  { href: "/exchanges", label: "Broker connections", hint: "MT5 and exchange credentials" },
-];
-
 export default function OverviewPage() {
   const { token } = useAuth();
+  const [tab, setTab] = useState<"summary" | "connections">("summary");
+  const [mode, setMode] = useState<Mode>("demo");
+  const modeTouched = useRef(false);
+  const [snaps, setSnaps] = useState<Record<string, SnapshotState>>({});
+  const autoFetched = useRef(false);
+
   const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [perf, setPerf] = useState<PortfolioPerformance | null>(null);
   const [accuracy, setAccuracy] = useState<AccuracyResponse | null>(null);
+  const [accounts, setAccounts] = useState<BrokerAccountsOverview | null>(null);
   const [trades, setTrades] = useState<AutoTradeEntry[]>([]);
   const [tradesLoaded, setTradesLoaded] = useState(false);
 
+  const [conns, setConns] = useState<ExchangeConn[] | null>(null);
+  const [adapters, setAdapters] = useState<AdapterMeta[]>([]);
+  const [mt5Broker, setMt5Broker] = useState("");
+  const [mt5Account, setMt5Account] = useState("");
+  const [mt5Server, setMt5Server] = useState("");
+  const [mt5Password, setMt5Password] = useState("");
+  const [mt5Paper, setMt5Paper] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectNotice, setConnectNotice] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadConnections = useCallback(async () => {
+    if (!token) return;
+    try {
+      const list = await api<ExchangeConn[]>("/api/exchanges", { token });
+      setConns(list);
+      const meta = await api<AdapterMeta[]>("/api/exchanges/meta", { token });
+      const mt5Adapters = meta.filter((a) => a.needs_server);
+      setAdapters(mt5Adapters);
+      setMt5Broker((current) => current || mt5Adapters[0]?.name || "");
+    } catch {
+      setConns([]);
+    }
+  }, [token]);
+
+  const loadAccounts = useCallback(async () => {
+    if (!token) return;
+    try {
+      const data = await api<BrokerAccountsOverview>("/api/portfolio/accounts", { token });
+      setAccounts(data);
+      if (!modeTouched.current) {
+        setMode(data.accounts.length > 0 ? "live" : "demo");
+      }
+    } catch {
+      /* leave as-is */
+    }
+  }, [token]);
+
   useEffect(() => {
     if (!token) return;
-    api<DashboardOverview>("/api/dashboard/overview", { token }).then(setOverview).catch(() => {});
+    const demoSuffix = `is_demo=${mode === "live" ? "false" : "true"}`;
+    api<DashboardOverview>(`/api/dashboard/overview?${demoSuffix}`, { token })
+      .then(setOverview)
+      .catch(() => {});
+    api<PortfolioPerformance>(`/api/portfolio/performance?${demoSuffix}`, { token })
+      .then(setPerf)
+      .catch(() => {});
     api<AccuracyResponse>("/api/signals/accuracy", { token }).then(setAccuracy).catch(() => {});
+  }, [token, mode]);
+
+  useEffect(() => {
+    if (!token) return;
     api<{ entries: AutoTradeEntry[] }>("/api/auto-trade/log?limit=5", { token })
       .then((res) => setTrades(res.entries ?? []))
       .catch(() => {})
       .finally(() => setTradesLoaded(true));
-  }, [token]);
+    void loadConnections();
+    void loadAccounts();
+  }, [token, loadConnections, loadAccounts]);
 
-  const pnl = overview?.total_pnl ?? 0;
+  function switchMode(next: Mode) {
+    modeTouched.current = true;
+    setMode(next);
+    setOverview(null);
+    setPerf(null);
+  }
+
+  async function connectMt5(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !mt5Broker) return;
+    setConnecting(true);
+    setConnectError(null);
+    setConnectNotice(null);
+    try {
+      const credential = `${mt5Account.trim()}|${mt5Server.trim()}`;
+      const res = await api<{ validation?: { ok: boolean; detail?: string } }>("/api/exchanges/connect", {
+        method: "POST",
+        token,
+        timeoutMs: 90000,
+        body: JSON.stringify({
+          exchange: mt5Broker,
+          api_key: credential,
+          api_secret: mt5Password,
+          is_paper: mt5Paper,
+        }),
+      });
+      if (res.validation && !res.validation.ok) {
+        setConnectError(res.validation.detail || "MT5 validation failed");
+      } else {
+        setConnectNotice("MT5 connected - the terminal is logging into this account now.");
+        setMt5Password("");
+        await loadConnections();
+        await refreshAccounts();
+      }
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : "Could not connect MT5");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function refreshAccounts() {
+    if (!token) return;
+    setRefreshing(true);
+    try {
+      const data = await api<BrokerAccountsOverview>("/api/portfolio/accounts/refresh", {
+        method: "POST",
+        token,
+        timeoutMs: 120000,
+      });
+      setAccounts(data);
+    } catch {
+      /* keep last snapshot */
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const fetchSnapshot = useCallback(
+    async (id: string) => {
+      if (!token) return;
+      setSnaps((s) => ({ ...s, [id]: { ...s[id], loading: true, error: undefined } }));
+      try {
+        const res = await api<{ exchange: string; account: BrokerSnapshot }>(
+          `/api/exchanges/${id}/account`,
+          { token, timeoutMs: 120000 }
+        );
+        setSnaps((s) => ({ ...s, [id]: { loading: false, data: res.account } }));
+      } catch (err) {
+        setSnaps((s) => ({
+          ...s,
+          [id]: { loading: false, error: err instanceof Error ? err.message : "Could not read the account" },
+        }));
+      }
+    },
+    [token]
+  );
+
+  // Once per session, pull live details for the active connections -
+  // sequentially, because the MT5 bridge serves one terminal at a time.
+  useEffect(() => {
+    if (tab !== "connections" || autoFetched.current || !conns?.length) return;
+    autoFetched.current = true;
+    const active = conns.filter((c) => c.is_active);
+    (async () => {
+      for (const c of active) {
+        await fetchSnapshot(c.id);
+      }
+    })();
+  }, [tab, conns, fetchSnapshot]);
+
+  const pnl = perf?.total_pnl ?? overview?.total_pnl ?? 0;
+  const closedTrades = perf ? perf.wins + perf.losses : 0;
+  const totals = accounts?.totals;
+  const hasBroker = (accounts?.accounts.length ?? 0) > 0;
+  const activeConns = (conns ?? []).filter((c) => c.is_active);
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Balance"
-          value={overview ? money(overview.portfolio_value) : <Skeleton className="h-7 w-28" />}
-          change={overview ? `${overview.open_trades} open trade${overview.open_trades === 1 ? "" : "s"}` : undefined}
-        />
-        <StatCard
-          label="P&L"
-          value={overview ? signedMoney(pnl) : <Skeleton className="h-7 w-24" />}
-          change={overview && pnl !== 0 ? (pnl >= 0 ? "In profit" : "In drawdown") : undefined}
-          changeTone={pnl >= 0 ? "up" : "down"}
-        />
-        <StatCard
-          label="Win rate"
-          value={overview ? `${overview.win_rate}%` : <Skeleton className="h-7 w-16" />}
-          change={overview ? `${overview.active_signals} active signals` : undefined}
-        />
-        <StatCard
-          label="Signal accuracy"
-          value={accuracy ? `${accuracy.overall.win_rate}%` : <Skeleton className="h-7 w-16" />}
-          change={accuracy ? `${accuracy.overall.closed_trades} closed trades` : undefined}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-tertiary p-1">
+          {(["summary", "connections"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTab(t)}
+              aria-pressed={tab === t}
+              className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${
+                tab === t ? "bg-green text-bg-primary" : "text-text-secondary hover:text-text-primary"
+              }`}
+            >
+              {t === "summary" ? "Summary" : "Connections"}
+            </button>
+          ))}
+        </div>
+        {tab === "summary" && (
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-bg-tertiary p-1">
+            {(["demo", "live"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => switchMode(m)}
+                aria-pressed={mode === m}
+                className={`rounded-md px-4 py-1.5 text-sm font-medium capitalize transition-colors ${
+                  mode === m ? "bg-green text-bg-primary" : "text-text-secondary hover:text-text-primary"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {tab === "connections" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Saved broker connections</CardTitle>
+            <Link href="/exchanges" className="text-xs text-text-muted transition-colors hover:text-text-primary">
+              Manage connections
+            </Link>
+          </CardHeader>
+          {conns === null ? (
+            <div className="space-y-4">
+              {Array.from({ length: 2 }).map((_, i) => (
+                <div key={i} className="space-y-2">
+                  <Skeleton className="h-4 w-48" />
+                  <Skeleton className="h-3 w-72" />
+                </div>
+              ))}
+            </div>
+          ) : conns.length === 0 ? (
+            <EmptyState
+              title="No broker connections"
+              description="Connect MT5 or an exchange to route auto-trades and see live account details."
+              action={
+                <Link href="/exchanges" className="text-sm text-green underline-offset-2 hover:underline">
+                  Connect a broker
+                </Link>
+              }
+            />
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {conns.map((c) => {
+                const snap = snaps[c.id];
+                const acct = snap?.data;
+                const currency = acct?.currency ?? "USD";
+                return (
+                  <li key={c.id} className="py-4 first:pt-0 last:pb-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">{c.display_name || c.exchange.toUpperCase()}</span>
+                      {acct?.account_name && (
+                        <span className="text-sm text-text-secondary">{acct.account_name}</span>
+                      )}
+                      <Badge variant={c.is_paper ? "yellow" : "green"}>{c.is_paper ? "PAPER" : "LIVE"}</Badge>
+                      <Badge variant={c.is_active ? "green" : "red"} dot>
+                        {c.is_active ? "ACTIVE" : "INACTIVE"}
+                      </Badge>
+                      {snap?.loading && (
+                        <Badge variant="gray" dot>reading MT5</Badge>
+                      )}
+                      <span className="ml-auto text-[11px] text-text-muted">
+                        {c.key_masked ?? ""}
+                        {c.last_checked ? ` · checked ${timeAgo(c.last_checked)}` : ""}
+                      </span>
+                    </div>
+
+                    {snap?.error && <p className="mt-2 text-xs text-red">{snap.error}</p>}
+
+                    {acct ? (
+                      <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Login</p>
+                          <p className="mt-1 font-mono">{acct.account_id || "-"}</p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Server</p>
+                          <p className="mt-1 font-mono">{acct.server || "-"}</p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Mode</p>
+                          <p className="mt-1 capitalize">{acct.environment || "-"}</p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Open positions</p>
+                          <p className="mt-1 font-mono">{acct.open_trade_count ?? "-"}</p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Balance</p>
+                          <p className="mt-1 font-mono">
+                            {acct.balance == null ? "-" : formatAmount(acct.balance, currency)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Equity</p>
+                          <p className="mt-1 font-mono">
+                            {acct.equity == null ? "-" : formatAmount(acct.equity, currency)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Unrealized P&L</p>
+                          <p className={`mt-1 font-mono ${(acct.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                            {acct.unrealized_pl == null ? "-" : signedAmount(acct.unrealized_pl, currency)}
+                          </p>
+                        </div>
+                        <div className="flex items-end justify-end">
+                          <Button size="sm" variant="secondary" onClick={() => fetchSnapshot(c.id)} disabled={snap?.loading}>
+                            {snap?.loading ? "Fetching..." : "Fetch from MT5"}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      !snap?.loading && (
+                        <div className="mt-2 flex items-center justify-between gap-3">
+                          <p className="text-xs text-text-muted">Account details not loaded yet.</p>
+                          <Button size="sm" variant="secondary" onClick={() => fetchSnapshot(c.id)}>
+                            Fetch from MT5
+                          </Button>
+                        </div>
+                      )
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      ) : (
+        <>
+      {mode === "demo" ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label="Balance"
+            value={overview ? formatAmount(overview.portfolio_value, "USD") : <Skeleton className="h-7 w-28" />}
+            change={overview ? `${overview.open_trades} open trade${overview.open_trades === 1 ? "" : "s"}` : undefined}
+          />
+          <StatCard
+            label="P&L"
+            value={perf ? signedAmount(pnl, "USD") : <Skeleton className="h-7 w-24" />}
+            change={perf ? `${closedTrades} closed` : undefined}
+            changeTone={pnl >= 0 ? "up" : "down"}
+          />
+          <StatCard
+            label="Win rate"
+            value={perf ? `${perf.win_rate}%` : <Skeleton className="h-7 w-16" />}
+            change={perf ? `${perf.wins}W / ${perf.losses}L` : undefined}
+          />
+          <StatCard
+            label="Signal accuracy"
+            value={accuracy ? `${accuracy.overall.win_rate}%` : <Skeleton className="h-7 w-16" />}
+            change={accuracy ? `${accuracy.overall.closed_trades} closed trades` : undefined}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard
+              label="Balance"
+              value={totals && hasBroker ? formatAmount(totals.balance, totals.currency) : <Skeleton className="h-7 w-28" />}
+              change={totals && hasBroker ? `${totals.accounts} account${totals.accounts === 1 ? "" : "s"}` : undefined}
+            />
+            <StatCard
+              label="Equity"
+              value={totals && hasBroker ? formatAmount(totals.equity, totals.currency) : <Skeleton className="h-7 w-28" />}
+            />
+            <StatCard
+              label="Unrealized P&L"
+              value={totals && hasBroker ? signedAmount(totals.unrealized_pl, totals.currency) : <Skeleton className="h-7 w-24" />}
+              changeTone={(totals?.unrealized_pl ?? 0) >= 0 ? "up" : "down"}
+              change={totals && hasBroker ? `${totals.open_positions} open position${totals.open_positions === 1 ? "" : "s"}` : undefined}
+            />
+            <StatCard
+              label="Closed trades"
+              value={perf ? closedTrades.toString() : <Skeleton className="h-7 w-12" />}
+              change={perf ? `win rate ${perf.win_rate}%` : undefined}
+            />
+          </div>
+
+          {!hasBroker ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Connect your broker</CardTitle>
+                <Link href="/exchanges" className="text-xs text-text-muted transition-colors hover:text-text-primary">
+                  Manage connections
+                </Link>
+              </CardHeader>
+              {activeConns.length === 0 ? null : (
+                <p className="mb-4 text-xs text-text-muted">
+                  {activeConns.length} saved connection{activeConns.length === 1 ? "" : "s"} - refreshing account data
+                  will log the terminal into it.
+                </p>
+              )}
+              <form onSubmit={connectMt5} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-text-secondary">Broker</label>
+                  <select
+                    value={mt5Broker}
+                    onChange={(e) => setMt5Broker(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-bg-tertiary px-3 py-2.5 text-sm text-text-primary outline-none transition-colors focus:border-green/50 focus:ring-2 focus:ring-green/15"
+                  >
+                    {adapters.map((a) => (
+                      <option key={a.name} value={a.name}>
+                        {a.display_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Input
+                  label={adapters.find((a) => a.name === mt5Broker)?.key_label ?? "MT5 account"}
+                  placeholder="12345678"
+                  value={mt5Account}
+                  onChange={(e) => setMt5Account(e.target.value)}
+                  required
+                />
+                <Input
+                  label={adapters.find((a) => a.name === mt5Broker)?.server_label ?? "MT5 server"}
+                  placeholder="Exness-MT5Real8"
+                  value={mt5Server}
+                  onChange={(e) => setMt5Server(e.target.value)}
+                  required
+                />
+                <Input
+                  label="MT5 password"
+                  type="password"
+                  placeholder="Trading password"
+                  value={mt5Password}
+                  onChange={(e) => setMt5Password(e.target.value)}
+                  required
+                />
+                <label className="flex items-center gap-2 text-sm text-text-secondary">
+                  <input
+                    type="checkbox"
+                    checked={mt5Paper}
+                    onChange={(e) => setMt5Paper(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--color-green)]"
+                  />
+                  Paper trading (demo MT5 account)
+                </label>
+                <div className="flex items-center justify-end sm:col-span-2">
+                  <Button type="submit" disabled={connecting || !mt5Broker}>
+                    {connecting ? "Connecting..." : "Connect broker"}
+                  </Button>
+                </div>
+              </form>
+              {connectError && <p className="mt-3 text-sm text-red">{connectError}</p>}
+              {connectNotice && <p className="mt-3 text-sm text-green">{connectNotice}</p>}
+            </Card>
+          ) : (
+            <Card>
+              <CardHeader>
+                <CardTitle>Connected account</CardTitle>
+                <Button variant="secondary" size="sm" onClick={refreshAccounts} disabled={refreshing}>
+                  {refreshing ? "Refreshing..." : "Refresh from broker"}
+                </Button>
+              </CardHeader>
+              <div className="space-y-4">
+                {accounts!.accounts.map((a) => (
+                  <div key={a.connection_id} className="rounded-xl border border-border/60 bg-bg-tertiary/40 p-4">
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">{a.exchange.toUpperCase()}</span>
+                      <span className="text-sm text-text-secondary">{a.account_id ?? "-"}</span>
+                      <Badge variant={a.is_paper ? "yellow" : "green"}>{a.is_paper ? "DEMO" : "LIVE"}</Badge>
+                      {a.environment && <Badge variant="gray">{a.environment}</Badge>}
+                      {a.is_stale && <Badge variant="red" dot>STALE</Badge>}
+                      <span className="ml-auto text-[11px] text-text-muted">
+                        {a.captured_at ? `updated ${timeAgo(a.captured_at)}` : "no snapshot yet"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Balance</p>
+                        <p className="mt-1 font-mono text-base">{a.balance == null ? "-" : formatAmount(a.balance, a.currency)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Equity</p>
+                        <p className="mt-1 font-mono text-base">{a.equity == null ? "-" : formatAmount(a.equity, a.currency)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Unrealized P&L</p>
+                        <p className={`mt-1 font-mono text-base ${(a.unrealized_pl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                          {a.unrealized_pl == null ? "-" : signedAmount(a.unrealized_pl, a.currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Open positions</p>
+                        <p className="mt-1 font-mono text-base">{a.open_positions ?? "-"}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Free margin</p>
+                        <p className="mt-1 font-mono text-base">{a.margin_free == null ? "-" : formatAmount(a.margin_free, a.currency)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Leverage</p>
+                        <p className="mt-1 font-mono text-base">{a.leverage == null ? "-" : `1:${a.leverage}`}</p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Tracked P&L</p>
+                        <p className={`mt-1 font-mono text-base ${(a.tracked_pnl ?? 0) >= 0 ? "text-green" : "text-red"}`}>
+                          {a.tracked_pnl == null ? "-" : signedAmount(a.tracked_pnl, a.currency)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Closed trades</p>
+                        <p className="mt-1 font-mono text-base">{perf ? closedTrades : "-"}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </>
+      )}
 
       <Card>
         <CardHeader>
           <CardTitle>Last 5 auto trades</CardTitle>
-          <Link
-            href="/trading/automation"
-            className="text-xs text-text-muted transition-colors hover:text-text-primary"
-          >
+          <Link href="/trading/automation" className="text-xs text-text-muted transition-colors hover:text-text-primary">
             View automation
           </Link>
         </CardHeader>
@@ -166,19 +682,8 @@ export default function OverviewPage() {
           </ul>
         )}
       </Card>
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {shortcuts.map((s) => (
-          <Link
-            key={s.href}
-            href={s.href}
-            className="rounded-xl border border-border bg-bg-secondary px-4 py-3 transition-colors hover:border-green/40 hover:bg-bg-hover"
-          >
-            <p className="text-sm font-medium text-text-primary">{s.label}</p>
-            <p className="mt-0.5 text-xs text-text-muted">{s.hint}</p>
-          </Link>
-        ))}
-      </div>
+        </>
+      )}
     </div>
   );
 }
