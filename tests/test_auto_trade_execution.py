@@ -6,6 +6,7 @@ from backend.services import risk_service
 from backend.services import order_executor
 from backend.db.schemas import AutoTradeSettings
 from backend.services.auto_trade_service import (
+    _claim,
     _log,
     _size_trade,
     normalize_symbols,
@@ -160,6 +161,56 @@ class TestLedgerCompleteness(unittest.TestCase):
         self._write(db, "u1", "s1")
         self._write(db, "u1", "s2")
         self.assertEqual(len(db.rows), 2)
+
+
+class _ClaimConstraintDB:
+    """Fake ledger with the legacy status CHECK constraint (no 'pending')."""
+
+    def __init__(self, allow_pending=False):
+        self.allow_pending = allow_pending
+        self.rows: list[dict] = []
+        self._seen: set[tuple[str, str | None]] = set()
+
+    async def insert(self, table, data):
+        key = (data["user_id"], data.get("signal_id"))
+        if key in self._seen:
+            raise RuntimeError(
+                'duplicate key value violates unique constraint "auto_log_user_signal_uq"'
+            )
+        if data.get("status") == "pending" and not self.allow_pending:
+            raise RuntimeError(
+                'new row for relation "auto_trade_log" violates check constraint '
+                '"auto_trade_log_status_check"'
+            )
+        self._seen.add(key)
+        self.rows.append(dict(data))
+        return data
+
+
+class TestClaimCompatibility(unittest.TestCase):
+    def _claim(self, db, sid="s1"):
+        signal = {
+            "id": sid, "symbol": "EUR/USD", "market": "forex",
+            "direction": "buy", "confidence": 0.7,
+        }
+        return asyncio.run(_claim(db, user_id="u1", signal=signal,
+                                  route="paper", quantity=1.0, entry_price=1.1))
+
+    def test_claim_uses_pending_when_constraint_allows_it(self):
+        db = _ClaimConstraintDB(allow_pending=True)
+        self.assertIsNotNone(self._claim(db))
+        self.assertEqual(db.rows[0]["status"], "pending")
+
+    def test_claim_falls_back_when_pending_is_rejected(self):
+        db = _ClaimConstraintDB(allow_pending=False)
+        self.assertIsNotNone(self._claim(db))
+        self.assertEqual(len(db.rows), 1)
+        self.assertNotEqual(db.rows[0]["status"], "pending")
+
+    def test_duplicate_claim_is_still_rejected(self):
+        db = _ClaimConstraintDB(allow_pending=False)
+        self.assertIsNotNone(self._claim(db))
+        self.assertIsNone(self._claim(db))
 
 
 class TestSymbolAllowlist(unittest.TestCase):

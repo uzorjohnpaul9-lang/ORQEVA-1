@@ -10,6 +10,7 @@ user risk pre-check -> central engine gate -> risk-per-trade sizing -> place -> 
 """
 import asyncio
 import json
+import logging
 import math
 import os
 
@@ -32,6 +33,8 @@ from backend.services.order_executor import (
     place_and_record,
 )
 from backend.api.risk import central
+
+log = logging.getLogger("auto_trade")
 
 # Market -> minimum tier that may auto-trade (mirrors engine_service._ENGINE_SPECS).
 _MARKET_MIN_TIER = {"stock": "premium", "forex": "free", "crypto": "vip", "commodity": "premium"}
@@ -244,6 +247,13 @@ async def _log(db: SupabaseDB, *, user_id: str, signal: dict, status: str,
         pass
 
 
+def _is_unique_violation(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    text = f"{code or ''} {exc}".lower()
+    return ("23505" in text or "duplicate key" in text
+            or "unique constraint" in text)
+
+
 async def _claim(db: SupabaseDB, *, user_id: str, signal: dict, route: str,
                  quantity: float | None, entry_price: float | None) -> str | None:
     """Atomically claim (user, signal) by inserting a ``pending`` ledger row.
@@ -269,11 +279,27 @@ async def _claim(db: SupabaseDB, *, user_id: str, signal: dict, route: str,
         "trade_id": None,
         "created_at": now_iso(),
     }
-    try:
-        await db.insert(AUTO_TRADE_LOG, row)
-    except Exception:
-        return None
-    return row["id"]
+    for status in ("pending", "error"):
+        row["status"] = status
+        try:
+            await db.insert(AUTO_TRADE_LOG, row)
+            return row["id"]
+        except Exception as exc:
+            if _is_unique_violation(exc):
+                return None
+            if status == "pending":
+                # Databases created before 'pending' joined the status CHECK
+                # constraint reject the claim row. Retry with a placeholder the
+                # constraint allows; _finish overwrites it with the real
+                # outcome as soon as the order resolves.
+                log.warning(
+                    "auto_trade claim: 'pending' rejected (%s); retrying with placeholder",
+                    str(exc)[:160],
+                )
+                continue
+            log.error("auto_trade claim insert failed: %s", str(exc)[:200])
+            return None
+    return None
 
 
 async def _finish(db: SupabaseDB, row_id: str, *, status: str,
