@@ -403,8 +403,8 @@ export default function AutoTradePage() {
               )}
               {activeMt5.is_paper && (
                 <p className="text-xs text-yellow">
-                  This connection is in demo mode. Live route orders go to the demo MT5 account,
-                  not real money. Disconnect and reconnect with Paper mode off for a real account.
+                  This is a demo account. It is only used when Route is Paper, and its orders stay on the demo ledger.
+                  Live route requires a real account - disconnect and reconnect with Paper mode off.
                 </p>
               )}
             </div>
@@ -500,7 +500,7 @@ export default function AutoTradePage() {
                   label="Route"
                   value={settings.route}
                   options={[
-                    { value: "paper", label: "Paper (simulated)" },
+                    { value: "paper", label: "Paper (demo)" },
                     ...(canGoLive ? [{ value: "live", label: "Live (broker)" }] : []),
                   ]}
                   onChange={(e) => save({ ...settings, route: e.target.value as "paper" | "live" })}
@@ -512,11 +512,19 @@ export default function AutoTradePage() {
                     For now your orders stay on the paper ledger.
                   </p>
                 )}
-                {settings.route === "live" && (
+                {settings.route === "live" ? (
                   <p className="text-xs text-text-muted">
-                    The AI will only trade live when you have a validated broker connection for that market on the{" "}
-                    <Link href="/exchanges" className="text-green underline">Exchanges</Link> page. Otherwise the
-                    attempt is skipped and logged.
+                    Live route only uses live broker connections (for example Exness for forex and commodities). Paper
+                    connections are never used, and markets without a live connection are skipped and logged. Manage
+                    live connections on the{" "}
+                    <Link href="/exchanges" className="text-green underline">Exchanges</Link> page.
+                  </p>
+                ) : (
+                  <p className="text-xs text-text-muted">
+                    Paper route uses your paper connections (for example Bybit demo for crypto) and falls back to the
+                    simulated paper ledger for markets without one. Live connections are never touched. Manage paper
+                    connections on the{" "}
+                    <Link href="/exchanges" className="text-green underline">Exchanges</Link> page.
                   </p>
                 )}
                 <Input

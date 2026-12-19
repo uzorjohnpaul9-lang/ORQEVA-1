@@ -5,7 +5,8 @@ so it fires both on the 15-minute schedule and on an admin-triggered scan. Every
 is written to :ref:`auto_trade_log` (UNIQUE(user_id, signal_id) keeps re-scans harmless).
 
 Flow per signal x user: tier gate -> market enabled -> confidence -> dedupe ->
-route (live needs a validated connection, never silent paper fallback) ->
+route (live uses only live connections, paper uses paper connections or the
+simulated ledger - never a silent fallback from live to paper) ->
 user risk pre-check -> central engine gate -> risk-per-trade sizing -> place -> ledger.
 """
 import asyncio
@@ -384,11 +385,26 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                 continue
             conn = None
             if route == "live":
-                conn = await active_connection(db, s["user_id"], market, symbol=signal.get("symbol"))
+                # Live route only ever uses live connections; a demo/paper
+                # connection is never picked up here, and markets without a
+                # live connection are skipped rather than silently papered.
+                conn = await active_connection(
+                    db, s["user_id"], market, symbol=signal.get("symbol"),
+                    is_paper=False,
+                )
                 if not conn:
                     await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
                                route=route, reason=f"no validated live {market} connection")
                     continue
+            else:
+                # Paper route executes on a paper broker connection for this
+                # market when one is connected (e.g. Bybit Demo for crypto).
+                # Markets without a paper connection stay on the simulated
+                # paper ledger. Live connections are never touched.
+                conn = await active_connection(
+                    db, s["user_id"], market, symbol=signal.get("symbol"),
+                    is_paper=True,
+                )
 
             # Price must be per-user: it is resolved inside the loop, so hoisting it
             # would leak one user's quote into the next iteration.
@@ -420,9 +436,11 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
 
             # Size from risk-per-trade %, capped by the user's max position % AND
             # by the remaining aggregate exposure budget. Live routing uses the
-            # venue's real equity, never the fixed platform baseline.
+            # venue's real equity, never the fixed platform baseline. Paper
+            # routing uses the paper connection's balance when it can be read
+            # and falls back to the demo baseline otherwise.
             broker_value = await broker_account_value(conn) if conn is not None else None
-            if conn is not None and broker_value is None:
+            if route == "live" and conn is not None and broker_value is None:
                 await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
                            route=route, reason="could not read live account equity")
                 continue

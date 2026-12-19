@@ -1,7 +1,10 @@
 import asyncio
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+from backend.db.models import EXCHANGE_CONNECTIONS
+from backend.services import auto_trade_service
 from backend.services import risk_service
 from backend.services import order_executor
 from backend.db.schemas import AutoTradeSettings
@@ -322,6 +325,140 @@ class TestBrokerAccountValue(unittest.TestCase):
     def test_unreadable_snapshot_is_none(self):
         self.assertIsNone(self._value(None, {"id": "c1", "exchange": "exness"}))
         self.assertIsNone(asyncio.run(order_executor.broker_account_value(None)))
+
+
+class _MarketAdapter:
+    def __init__(self, markets):
+        self.markets = markets
+
+
+_ADAPTERS = {
+    "bybit": _MarketAdapter(["crypto"]),
+    "exness": _MarketAdapter(["forex", "commodity"]),
+}
+
+
+def _get_adapter(name):
+    return _ADAPTERS.get(name)
+
+
+class _AutoTradeDB:
+    """Minimal SupabaseDB stand-in for execute_for_signal."""
+
+    def __init__(self, conns):
+        self.conns = list(conns)
+        self.rows: list[dict] = []
+
+    async def fetch_all(self, table, where=None, order=None, **kwargs):
+        if table == EXCHANGE_CONNECTIONS:
+            return list(self.conns)
+        return []
+
+    async def fetch_one(self, table, filters=None, **kwargs):
+        return None
+
+    async def insert(self, table, data):
+        self.rows.append(dict(data))
+        return dict(data)
+
+    async def update(self, table, changes, where=None):
+        updated = []
+        for row in self.rows:
+            if where and row.get("id") == where.get("id"):
+                row.update(changes)
+                updated.append(dict(row))
+        return updated
+
+
+class TestRouteIsolation(unittest.TestCase):
+    USER = {"id": "u1", "is_active": True, "tier": "vip"}
+    BYBIT_PAPER = {
+        "id": "bybit-paper", "user_id": "u1", "exchange": "bybit",
+        "is_paper": True, "is_active": True, "connected_at": "2026-12-19T07:34:09Z",
+    }
+    EXNESS_LIVE = {
+        "id": "exness-live", "user_id": "u1", "exchange": "exness",
+        "is_paper": False, "is_active": True, "connected_at": "2026-12-17T21:39:19Z",
+    }
+
+    def _signal(self, market):
+        crypto = market == "crypto"
+        return {
+            "id": f"sig-{market}", "symbol": "BTC/USD" if crypto else "EUR/USD",
+            "market": market, "direction": "buy", "confidence": 0.8, "term": "medium",
+            "entry_price": 50000.0 if crypto else 1.1,
+            "stop_loss": 49000.0 if crypto else 1.09,
+            "take_profit": 52000.0 if crypto else 1.12,
+            "data_source": "live", "strategy": "Momentum Surge",
+        }
+
+    def _run(self, route, market, conns):
+        db = _AutoTradeDB(conns)
+        signal = self._signal(market)
+        settings = [{
+            "user_id": "u1", "enabled": True, "route": route,
+            "markets": ["forex", "crypto", "stock", "commodity"],
+            "per_trade_risk_pct": 1.0, "min_confidence": 0.0,
+            "terms": [], "symbols": [],
+        }]
+        placed = AsyncMock(return_value={
+            "status": "filled", "is_demo": route == "paper", "venue": "broker",
+            "trade_id": "t1", "entry_price": signal["entry_price"], "warning": None,
+        })
+        with patch.object(order_executor, "get_adapter", side_effect=_get_adapter), \
+                patch.object(auto_trade_service, "place_and_record", placed), \
+                patch.object(auto_trade_service, "broker_account_value",
+                             AsyncMock(return_value=100000.0)), \
+                patch.object(auto_trade_service, "_notify", AsyncMock()), \
+                patch.object(auto_trade_service.risk_service, "get_risk_status",
+                             AsyncMock(return_value=_status())), \
+                patch.object(auto_trade_service.risk_service, "pre_trade_check",
+                             AsyncMock(return_value=(True, "ok"))), \
+                patch.object(auto_trade_service.central, "approve_trade",
+                             return_value=SimpleNamespace(allowed=True)):
+            asyncio.run(auto_trade_service.execute_for_signal(
+                db, signal, settings, {"u1": self.USER}))
+        return db, placed
+
+    def test_active_connection_filters_by_paper_flag(self):
+        db = _AutoTradeDB([self.BYBIT_PAPER, self.EXNESS_LIVE])
+        with patch.object(order_executor, "get_adapter", side_effect=_get_adapter):
+            paper = asyncio.run(order_executor.active_connection(
+                db, "u1", "crypto", is_paper=True))
+            live = asyncio.run(order_executor.active_connection(
+                db, "u1", "crypto", is_paper=False))
+        self.assertEqual(paper["id"], "bybit-paper")
+        self.assertIsNone(live)
+
+    def test_live_route_skips_crypto_when_only_paper_connection_exists(self):
+        db, placed = self._run("live", "crypto", [self.BYBIT_PAPER, self.EXNESS_LIVE])
+        placed.assert_not_awaited()
+        row = db.rows[-1]
+        self.assertEqual(row["status"], "skipped")
+        self.assertEqual(row["reason"], "no validated live crypto connection")
+        self.assertEqual(row["route"], "live")
+
+    def test_live_route_uses_live_exness_for_forex(self):
+        db, placed = self._run("live", "forex", [self.BYBIT_PAPER, self.EXNESS_LIVE])
+        placed.assert_awaited_once()
+        kwargs = placed.await_args.kwargs
+        self.assertEqual(kwargs["route"], "live")
+        self.assertEqual(kwargs["conn"]["id"], "exness-live")
+        self.assertEqual(db.rows[-1]["status"], "placed")
+
+    def test_paper_route_uses_paper_bybit_for_crypto(self):
+        db, placed = self._run("paper", "crypto", [self.BYBIT_PAPER, self.EXNESS_LIVE])
+        kwargs = placed.await_args.kwargs
+        self.assertEqual(kwargs["route"], "paper")
+        self.assertEqual(kwargs["conn"]["id"], "bybit-paper")
+        self.assertEqual(db.rows[-1]["status"], "placed")
+
+    def test_paper_route_never_uses_live_connection(self):
+        for market in ("forex", "commodity"):
+            db, placed = self._run("paper", market, [self.BYBIT_PAPER, self.EXNESS_LIVE])
+            kwargs = placed.await_args.kwargs
+            self.assertEqual(kwargs["route"], "paper")
+            self.assertIsNone(kwargs["conn"])
 
 
 if __name__ == "__main__":

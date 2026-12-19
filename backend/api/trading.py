@@ -277,9 +277,12 @@ async def close_position(
     closed = await trade_service.close_trade(db, trade_id, float(exit_price))
     if not closed:
         raise HTTPException(status_code=400, detail="close failed")
-    await asyncio.to_thread(
-        central.close_position, closed.get("market"), closed.get("symbol"), float(exit_price)
-    )
+    # Demo/paper trades never opened a central-engine position, so they must
+    # not adjust the live central ledger's realized P&L on close.
+    if not closed.get("is_demo"):
+        await asyncio.to_thread(
+            central.close_position, closed.get("market"), closed.get("symbol"), float(exit_price)
+        )
     try:
         await telegram_service.notify_user(db, user, "tp_sl", telegram_service.format_trade_closed(closed))
     except Exception:

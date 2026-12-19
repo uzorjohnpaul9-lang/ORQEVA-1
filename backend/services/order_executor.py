@@ -50,8 +50,13 @@ def preferred_stock_exchange(symbol: str | None) -> str:
 
 async def active_connection(db: SupabaseDB, user_id: str, market: str,
                             symbol: str | None = None,
-                            preferred_exchange: str | None = None) -> dict | None:
-    """Newest active connection that can serve this market and symbol, or None."""
+                            preferred_exchange: str | None = None,
+                            is_paper: bool | None = None) -> dict | None:
+    """Newest active connection that can serve this market and symbol, or None.
+
+    ``is_paper`` optionally restricts the match to demo (True) or live (False)
+    connections, so auto-trade can keep its paper and live routes independent.
+    """
     conns = await db.fetch_all(
         EXCHANGE_CONNECTIONS,
         where={"user_id": user_id, "is_active": True},
@@ -61,6 +66,8 @@ async def active_connection(db: SupabaseDB, user_id: str, market: str,
     if not wanted and market == "stock" and symbol:
         wanted = preferred_stock_exchange(symbol)
     for conn in conns:
+        if is_paper is not None and bool(conn.get("is_paper")) != is_paper:
+            continue
         adapter = get_adapter(conn.get("exchange"))
         if not adapter or market not in adapter.markets:
             continue
@@ -149,7 +156,8 @@ async def route_close(db: SupabaseDB, user: dict, trade: dict) -> str | None:
         return None
     conn = await active_connection(
         db, user["id"], trade.get("market"), symbol=trade.get("symbol"),
-        preferred_exchange=trade.get("exchange") if trade.get("exchange") in ("alpaca", "ibkr") else None,
+        preferred_exchange=trade.get("exchange"),
+        is_paper=bool(trade.get("is_demo")),
     )
     if not conn:
         return f"live trade but no active {trade.get('exchange')} connection - close manually at broker"
@@ -189,7 +197,8 @@ async def close_signal_trades(db: SupabaseDB, signal_id: str, exit_price: float 
         if is_live:
             conn = await active_connection(
                 db, user_id, trade.get("market"), symbol=trade.get("symbol"),
-                preferred_exchange=trade.get("exchange") if trade.get("exchange") in ("alpaca", "ibkr") else None,
+                preferred_exchange=trade.get("exchange"),
+                is_paper=bool(trade.get("is_demo")),
             )
             if not conn:
                 failed.append(f"{trade.get('symbol')}: no active connection")
