@@ -137,6 +137,7 @@ class MT5Adapter(BaseAdapter):
         return {
             "account_id": str(acct.get("login") or ""),
             "account_number": str(acct.get("login") or ""),
+            "account_name": acct.get("name") or "",
             "server": acct.get("server"),
             "currency": acct.get("currency", "USD"),
             "environment": acct.get("trade_mode"),

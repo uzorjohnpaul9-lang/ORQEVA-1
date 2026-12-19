@@ -263,6 +263,7 @@ def _account_payload(mt: Any) -> dict[str, Any]:
     mode = getattr(info, "trade_mode", None)
     return {
         "login": str(getattr(info, "login", "") or ""),
+        "name": getattr(info, "name", "") or "",
         "server": getattr(info, "server", "") or "",
         "company": getattr(info, "company", "") or "",
         "currency": getattr(info, "currency", "USD") or "USD",

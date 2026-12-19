@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -155,7 +155,13 @@ async def test_connection(
     if not adapter:
         raise HTTPException(status_code=500, detail=f"no adapter for '{conn.get('exchange')}'")
 
-    api_key, api_secret = connection_secret_fields(conn)
+    try:
+        api_key, api_secret = connection_secret_fields(conn)
+    except Exception as e:
+        raise HTTPException(
+            status_code=409,
+            detail=f"stored credentials cannot be decrypted ({e}) - reconnect this broker",
+        )
     result = await asyncio.to_thread(adapter.validate, api_key, api_secret, conn.get("is_paper"))
 
     await db.update(
@@ -181,7 +187,13 @@ async def account_snapshot(
     if not adapter:
         raise HTTPException(status_code=500, detail=f"no adapter for '{conn.get('exchange')}'")
 
-    api_key, api_secret = connection_secret_fields(conn)
+    try:
+        api_key, api_secret = connection_secret_fields(conn)
+    except Exception as e:
+        raise HTTPException(
+            status_code=409,
+            detail=f"stored credentials cannot be decrypted ({e}) - reconnect this broker",
+        )
     try:
         snapshot = await asyncio.to_thread(adapter.account, api_key, api_secret, conn.get("is_paper"))
     except Exception as e:
