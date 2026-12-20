@@ -149,6 +149,32 @@ class MT5Adapter(BaseAdapter):
             "open_trade_count": int(acct.get("open_positions") or 0),
         }
 
+    def size_order(self, api_key: str, api_secret: str, is_paper: bool, *,
+                   symbol: str, side: str, stop_loss: float,
+                   take_profit: float | None = None,
+                   quantity_units: float | None = None,
+                   risk_amount: float | None = None,
+                   price: float | None = None) -> dict:
+        """Ask the bridge for min-lot sizing, loss, and margin before ordering."""
+        payload = {
+            **self._session(api_key, api_secret),
+            "symbol": self.normalize_symbol(symbol),
+            "side": side.lower(),
+            "stop_loss": float(stop_loss),
+            "take_profit": take_profit,
+            "quantity_units": quantity_units,
+            "risk_amount": risk_amount,
+            "price": price,
+        }
+        body = self._post("/size", payload)
+        if not body.get("ok"):
+            return {
+                "ok": False,
+                "feasible": False,
+                "detail": body.get("detail") or f"{self.profile_label} bridge could not size the order",
+            }
+        return body
+
     def _place_order(self, api_key: str, api_secret: str, is_paper: bool, *,
                      symbol: str, side: str, quantity: float,
                      order_type: str, limit_price: float | None,

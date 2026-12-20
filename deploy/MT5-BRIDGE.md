@@ -139,9 +139,15 @@ same and leave the server field empty.
   page shows the latest snapshot per connection plus the account equity curve.
   `POST /api/portfolio/accounts/refresh` forces a fresh read.
 - Order size is converted from ORQEVA base-asset units into MT5 lots using the
-  symbol's `trade_contract_size`, floored to `volume_step`. If the result is
-  below the broker minimum the order is rejected with a clear message instead of
-  silently over-risking.
+  symbol's `trade_contract_size`, floored to `volume_step`. If normal sizing is
+  below the broker minimum and the signal has a stop, the backend asks the
+  bridge's `/size` endpoint for minimum-lot sizing. Min-lot mode uses only the
+  broker's `volume_min` (never upsizing above it), tightens the stop toward
+  entry so the loss at the stop fits `min_lot_risk_pct`% of equity, and skips
+  with a clear reason if that would violate the broker's minimum stop distance
+  or free margin. It enforces one open position at a time and the user's daily
+  loss/trade limits, and bypasses platform notional percentages, which assume a
+  much larger account.
 - Stop-loss and take-profit are attached in the same `order_send` request, so
   protection exists at the broker even if the backend goes down.
 - Closing a live trade closes the MT5 position **by ticket** (magic number
@@ -170,7 +176,7 @@ The local trade is only marked closed after the broker confirms the close.
 | `MT5 is not installed` | Install `bridge/requirements.txt` with 64-bit Python on Windows. |
 | `<SYMBOL> is not available` | Wrong suffix: check the exact name in MT5 Market Watch, set `MT5_SYMBOL_SUFFIX`. |
 | `no live quote ... market open` | Market closed / no tick yet; retry during the session. |
-| `calculated volume ... below the broker minimum` | Risk per trade or stop distance too small for the account size. |
+| `calculated volume ... below the broker minimum` | Normal risk sizing is below `volume_min`. Update the bridge so `/size` can use minimum-lot mode. |
 | `MT5 rejected order [10030]` | Filling-mode mismatch; the bridge retries IOC/FOK/RETURN automatically. |
 | `invalid bridge token` | `MT5_BRIDGE_TOKEN` and Railway `EXNESS_BRIDGE_TOKEN` differ. |
 | `stop-loss is inside the broker's minimum stop distance` | Widen the signal stop; Exness requires a minimum distance. |

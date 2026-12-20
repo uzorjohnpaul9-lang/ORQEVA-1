@@ -289,10 +289,58 @@ export interface AutoTradeSettings {
   route: "paper" | "live";
   markets: string[];
   per_trade_risk_pct: number;
+  min_lot_risk_pct: number;
   min_confidence: number;
   terms: string[];
   symbols: string[];
   updated_at?: string | null;
+}
+
+export interface Mt5ReadinessConnection {
+  connection_id: string;
+  exchange: string;
+  is_paper: boolean;
+  symbol: string;
+  side: "buy" | "sell";
+  stop_pips: number;
+  feasible: boolean;
+  reason?: string | null;
+  equity?: number;
+  currency?: string;
+  risk_pct?: number;
+  risk_cap?: number;
+  entry_price?: number;
+  preview_stop?: number;
+  lots?: number | null;
+  units?: number | null;
+  min_units?: number | null;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  expected_loss?: number | null;
+  margin_required?: number | null;
+  margin_free?: number | null;
+  leverage?: number | null;
+}
+
+export interface AutoTradeReadiness {
+  symbol: string;
+  side: "buy" | "sell";
+  stop_pips: number;
+  min_lot_risk_pct: number;
+  per_trade_risk_pct: number;
+  connections: Mt5ReadinessConnection[];
+}
+
+export interface RiskLimits {
+  max_daily_loss_pct: number;
+  max_positions: number;
+  max_position_size_pct: number;
+  max_daily_trades: number;
+  max_total_exposure_pct?: number;
+  open_positions?: number;
+  trades_today?: number;
+  daily_loss_used_pct?: number;
+  kill_switch_active?: boolean;
 }
 
 export interface AutoTradeLogEntry {

@@ -60,6 +60,28 @@ async def risk_exposure(
     }
 
 
+@router.get("/limits")
+async def get_limits(
+    is_demo: bool | None = Query(None),
+    db: SupabaseDB = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    check_rate_limit(user["id"], user.get("tier", "free"))
+    status = await risk_service.get_risk_status(db, user["id"], is_demo=is_demo)
+    limits = status.get("limits", {})
+    return {
+        "max_daily_loss_pct": limits.get("max_daily_loss_pct"),
+        "max_positions": limits.get("max_positions"),
+        "max_position_size_pct": limits.get("max_position_size_pct"),
+        "max_daily_trades": limits.get("max_daily_trades"),
+        "max_total_exposure_pct": limits.get("max_total_exposure_pct"),
+        "open_positions": status.get("open_positions"),
+        "trades_today": status.get("trades_today"),
+        "daily_loss_used_pct": status.get("daily_loss_used_pct"),
+        "kill_switch_active": status.get("kill_switch_active"),
+    }
+
+
 @router.put("/limits")
 async def update_limits(
     body: LimitsUpdate,

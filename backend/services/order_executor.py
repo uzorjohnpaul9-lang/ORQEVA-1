@@ -84,10 +84,53 @@ def creds(conn: dict) -> tuple[str, str]:
 
 _ACCOUNT_CACHE_TTL = float(os.getenv("BROKER_ACCOUNT_CACHE_SECONDS", "30"))
 _account_cache: dict[str, tuple[float, float]] = {}
+_snapshot_cache: dict[str, tuple[float, dict]] = {}
 
 
 def _account_cache_key(conn: dict) -> str:
     return f"{conn.get('id') or ''}:{conn.get('exchange') or ''}"
+
+
+async def broker_account_snapshot(conn: dict | None, ttl: float | None = None) -> dict | None:
+    """Full venue account snapshot (equity, margin, leverage, open positions).
+
+    The min-lot fallback needs free margin and the broker's open-position count,
+    not just equity. Cached with the same short TTL as ``broker_account_value``.
+    """
+    if conn is None:
+        return None
+    ttl = _ACCOUNT_CACHE_TTL if ttl is None else ttl
+    cache_key = _account_cache_key(conn)
+    now = time.monotonic()
+    cached = _snapshot_cache.get(cache_key)
+    if cached and now - cached[0] < ttl:
+        return dict(cached[1])
+    adapter = get_adapter(conn.get("exchange"))
+    if adapter is None:
+        return None
+    api_key, api_secret = creds(conn)
+
+    def fetch() -> dict | None:
+        try:
+            return adapter.account(api_key, api_secret, conn.get("is_paper"))
+        except Exception:
+            return None
+
+    snapshot = await asyncio.to_thread(fetch)
+    if not snapshot:
+        return None
+    out = {
+        "equity": float(snapshot.get("equity") or 0),
+        "balance": float(snapshot.get("balance") or 0),
+        "margin_free": float(snapshot.get("margin_free") or 0),
+        "leverage": snapshot.get("leverage"),
+        "open_trade_count": int(
+            snapshot.get("open_trade_count") or snapshot.get("open_positions") or 0
+        ),
+        "currency": snapshot.get("currency") or "USD",
+    }
+    _snapshot_cache[cache_key] = (now, out)
+    return dict(out)
 
 
 async def broker_account_value(conn: dict | None, ttl: float | None = None) -> float | None:

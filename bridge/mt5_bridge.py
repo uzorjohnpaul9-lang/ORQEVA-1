@@ -58,6 +58,40 @@ def normalize_symbol(symbol: str) -> str:
     return "".join(ch for ch in (symbol or "") if ch not in "/- ").strip()
 
 
+# ORQEVA uses Twelve Data names; Exness lists the same instruments under
+# broker-specific tickers. Probe the alias first, then the original spelling.
+_SYMBOL_ALIASES: dict[str, tuple[str, ...]] = {
+    "BRENT": ("XBRUSD", "UKOIL"),
+    "BRENTUSD": ("XBRUSD", "UKOIL"),
+    "WTI": ("XTIUSD", "USOIL"),
+    "WTIUSD": ("XTIUSD", "USOIL"),
+    "NATGAS": ("XNGUSD",),
+    "NATGASUSD": ("XNGUSD",),
+    "GOLD": ("XAUUSD",),
+    "XAUUSD": ("XAUUSD",),
+    "SILVER": ("XAGUSD",),
+    "XAGUSD": ("XAGUSD",),
+}
+
+
+def symbol_candidates(symbol: str, suffix: str) -> list[str]:
+    """Plausible MT5 names for an ORQEVA symbol, broker aliases first."""
+    base = normalize_symbol(symbol)
+    if not base:
+        return []
+    spellings = list(_SYMBOL_ALIASES.get(base.upper(), ())) + [base]
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for spelling in spellings:
+        for name in (spelling, f"{spelling}{suffix}",
+                     f"{spelling}{suffix.upper()}", f"{spelling}{suffix.lower()}",
+                     spelling.upper(), spelling.lower()):
+            if name and name not in seen:
+                seen.add(name)
+                candidates.append(name)
+    return candidates
+
+
 def units_to_lots(units: float, contract_size: float, volume_min: float,
                   volume_max: float, volume_step: float) -> float:
     """Convert base-asset units (what ORQEVA's ledger stores) into MT5 lots."""
@@ -99,6 +133,36 @@ def _stops_distance(info: Any) -> float:
     return float(getattr(info, "trade_stops_level", 0) or 0) * float(
         getattr(info, "point", 0.0) or 0.0
     )
+
+
+def scale_stop(side: str, price: float, stop: float, risk_amount: float,
+               loss_at_stop: float, min_distance: float,
+               digits: int = 5) -> tuple[float, bool, str]:
+    """Tighten ``stop`` toward ``price`` so the loss fits ``risk_amount``.
+
+    Only tightens - never widens - so the strategy's protective level is never
+    moved further away. Returns ``(stop, feasible, reason)``.
+    """
+    distance = abs(float(price) - float(stop))
+    if distance <= 0 or loss_at_stop <= 0:
+        return stop, False, "cannot fit stop: no measurable stop distance"
+    adjusted_distance = distance * (float(risk_amount) / float(loss_at_stop))
+    if min_distance and adjusted_distance < float(min_distance):
+        return stop, False, (
+            f"risk budget is too small for the broker's minimum stop distance "
+            f"({float(min_distance):g})"
+        )
+    adjusted = (float(price) - adjusted_distance if side == "buy"
+                else float(price) + adjusted_distance)
+    adjusted = round(adjusted, digits)
+    if abs(float(price) - adjusted) < float(min_distance or 0.0):
+        return stop, False, (
+            f"risk budget is too small for the broker's minimum stop distance "
+            f"({float(min_distance):g})"
+        )
+    if adjusted <= 0 or adjusted == float(price):
+        return stop, False, "risk budget produced an invalid stop price"
+    return adjusted, True, ""
 
 
 def _filling_modes(info: Any) -> list[int]:
@@ -157,15 +221,7 @@ def resolve_symbol(mt: Any, symbol: str, suffix: str) -> tuple[str, Any]:
 
     # MT5 symbol names are case-sensitive and brokers suffix them inconsistently
     # (EURUSDm, XAUUSDm, EURUSD.a), so probe the plausible spellings in order.
-    candidates: list[str] = []
-    seen: set[str] = set()
-    for spelling in (base, base.upper(), base.lower()):
-        for name in (spelling, f"{spelling}{suffix}", f"{spelling}{suffix.upper()}",
-                     f"{spelling}{suffix.lower()}"):
-            if name and name not in seen:
-                seen.add(name)
-                candidates.append(name)
-
+    candidates = symbol_candidates(base, suffix)
     for name in candidates:
         info = mt.symbol_info(name)
         if info is None:
@@ -175,17 +231,17 @@ def resolve_symbol(mt: Any, symbol: str, suffix: str) -> tuple[str, Any]:
             info = mt.symbol_info(name) or info
         return name, info
 
-    matches = mt.symbols_get(f"*{base}*") or []
-    for item in matches:
-        name = getattr(item, "name", "")
-        if not name:
-            continue
-        info = mt.symbol_info(name)
-        if info is not None:
-            if not getattr(info, "visible", True):
-                mt.symbol_select(name, True)
-                info = mt.symbol_info(name) or info
-            return name, info
+    for alias in _SYMBOL_ALIASES.get(base.upper(), ()):
+        for item in (mt.symbols_get(f"*{alias}*") or []):
+            name = getattr(item, "name", "")
+            if not name:
+                continue
+            info = mt.symbol_info(name)
+            if info is not None:
+                if not getattr(info, "visible", True):
+                    mt.symbol_select(name, True)
+                    info = mt.symbol_info(name) or info
+                return name, info
 
     raise BridgeError(
         f"{base} is not available on this account (tried {', '.join(candidates)})"
@@ -304,6 +360,16 @@ class CloseBody(Credentials):
     quantity_units: float = Field(..., gt=0)
 
 
+class SizeBody(Credentials):
+    symbol: str = Field(..., min_length=1, max_length=32)
+    side: str = Field(..., pattern="^(buy|sell)$")
+    quantity_units: float | None = Field(default=None, gt=0)
+    risk_amount: float | None = Field(default=None, gt=0)
+    stop_loss: float = Field(..., gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+    price: float | None = Field(default=None, gt=0)
+
+
 # --------------------------------------------------------------- auth guard
 
 def require_token(x_bridge_token: str | None = Header(default=None)) -> None:
@@ -368,7 +434,131 @@ def close(body: CloseBody) -> dict[str, Any]:
         return {"ok": False, "detail": f"bridge error: {str(e)[:200]}"}
 
 
+@app.post("/size", dependencies=[Depends(require_token)])
+def size(body: SizeBody) -> dict[str, Any]:
+    try:
+        with terminal_session(body.login, body.password, body.resolved_server()) as mt:
+            return _size_order(mt, body)
+    except BridgeError as e:
+        return {"ok": False, "feasible": False, "detail": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "feasible": False, "detail": f"bridge error: {str(e)[:200]}"}
+
+
 # ------------------------------------------------------------ order helpers
+
+def _size_order(mt: Any, body: SizeBody) -> dict[str, Any]:
+    if (body.quantity_units is None) == (body.risk_amount is None):
+        raise BridgeError("provide exactly one of quantity_units or risk_amount")
+    suffix = os.getenv("MT5_SYMBOL_SUFFIX", "m")
+    symbol, info = resolve_symbol(mt, body.symbol, suffix)
+    tick = mt.symbol_info_tick(symbol)
+    if tick is None:
+        raise BridgeError(f"no live quote for {symbol} - is the market open?")
+    price = _round(body.price, info) if body.price else float(
+        tick.ask if body.side == "buy" else tick.bid
+    )
+    contract = _contract_size(info)
+    vol_min = float(getattr(info, "volume_min", 0.01) or 0.01)
+    vol_max = float(getattr(info, "volume_max", 100.0) or 100.0)
+    step = float(getattr(info, "volume_step", 0.01) or 0.01)
+    min_distance = _stops_distance(info)
+    digits = _digits(info)
+    stop = _round(body.stop_loss, info)
+    target = _round(body.take_profit, info) if body.take_profit else None
+    _validate_stops(body.side, price, stop, target, info)
+
+    account = _account_payload(mt)
+    order_type = mt.ORDER_TYPE_BUY if body.side == "buy" else mt.ORDER_TYPE_SELL
+
+    def profit_at(lots: float, close_price: float | None) -> float | None:
+        if not close_price:
+            return None
+        value = mt.order_calc_profit(order_type, symbol, lots, price, close_price)
+        return None if value is None else float(value)
+
+    def margin_for(lots: float) -> float | None:
+        value = mt.order_calc_margin(order_type, symbol, lots, price)
+        return None if value is None else float(value)
+
+    def payload(lots: float, units: float, adjusted_stop: float,
+                expected_loss: float | None, expected_profit: float | None,
+                margin: float | None, feasible: bool, reason: str) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "feasible": feasible,
+            "reason": reason or None,
+            "symbol": symbol,
+            "currency": account.get("currency", "USD"),
+            "entry_price": price,
+            "stop_loss": adjusted_stop,
+            "take_profit": target,
+            "lots": lots,
+            "units": units,
+            "min_units": round(vol_min * contract, 8),
+            "contract_size": contract,
+            "volume_min": vol_min,
+            "volume_step": step,
+            "min_stop_distance": min_distance,
+            "expected_loss": None if expected_loss is None else round(abs(expected_loss), 2),
+            "expected_profit": None if expected_profit is None else round(expected_profit, 2),
+            "margin_required": None if margin is None else round(margin, 2),
+            "margin_free": round(float(account.get("margin_free") or 0), 2),
+            "equity": round(float(account.get("equity") or 0), 2),
+            "leverage": account.get("leverage"),
+        }
+
+    if body.quantity_units is not None:
+        raw_lots = float(body.quantity_units) / contract if contract > 0 else 0.0
+        lots = math.floor(raw_lots / step + 1e-6) * step if step > 0 else raw_lots
+        lots = round(min(lots, vol_max), 8)
+        if lots <= 0 or lots < vol_min:
+            return payload(
+                0.0, float(body.quantity_units), stop, None, None, None, False,
+                f"quantity is below the broker minimum ({vol_min:g} lots / "
+                f"{vol_min * contract:g} units)",
+            )
+        expected_loss = profit_at(lots, stop)
+        expected_profit = profit_at(lots, target)
+        margin = margin_for(lots)
+        feasible = margin is None or margin <= float(account.get("margin_free") or 0) * 0.9
+        reason = "" if feasible else "insufficient free margin for this position"
+        return payload(lots, lots * contract, stop, expected_loss, expected_profit,
+                       margin, feasible, reason)
+
+    # Minimum-lot mode: never upsize above the broker minimum. The risk amount
+    # is a cap; if the minimum lot at the signal stop exceeds it, tighten the
+    # stop toward entry so the loss fits.
+    lots = vol_min
+    loss_at_stop = profit_at(lots, stop)
+    if loss_at_stop is None:
+        raise BridgeError(f"broker could not calculate risk for {symbol}")
+    risk = float(body.risk_amount)
+    adjusted_stop = stop
+    expected_loss = abs(loss_at_stop)
+    if expected_loss > risk:
+        adjusted_stop, ok, why = scale_stop(
+            body.side, price, stop, risk, expected_loss, min_distance, digits,
+        )
+        if not ok:
+            return payload(lots, lots * contract, stop, expected_loss, None, None,
+                           False, why)
+        _validate_stops(body.side, price, adjusted_stop, target, info)
+        loss_at_adjusted = profit_at(lots, adjusted_stop)
+        if loss_at_adjusted is None:
+            raise BridgeError(f"broker could not calculate risk for {symbol}")
+        expected_loss = abs(loss_at_adjusted)
+        if expected_loss > risk * 1.02:
+            return payload(lots, lots * contract, adjusted_stop, expected_loss, None,
+                           None, False,
+                           "could not fit the stop inside the risk budget")
+    expected_profit = profit_at(lots, target)
+    margin = margin_for(lots)
+    feasible = margin is None or margin <= float(account.get("margin_free") or 0) * 0.9
+    reason = "" if feasible else "insufficient free margin for this position"
+    return payload(lots, lots * contract, adjusted_stop, expected_loss,
+                   expected_profit, margin, feasible, reason)
+
 
 def _send_order(mt: Any, body: OrderBody) -> dict[str, Any]:
     suffix = os.getenv("MT5_SYMBOL_SUFFIX", "m")

@@ -26,8 +26,10 @@ from backend.db.schemas import AutoTradeSettings
 from backend.services import notification_service as notif_service
 from backend.services import risk_service, signal_terms
 from backend.services import telegram_service
+from backend.services import order_executor
 from backend.services.order_executor import (
     active_connection,
+    broker_account_snapshot,
     broker_account_value,
     is_demo_ledger,
     live_price,
@@ -107,6 +109,7 @@ async def get_or_create_settings(db: SupabaseDB, user_id: str) -> dict:
             "route": defaults["route"],
             "markets": defaults["markets"],
             "per_trade_risk_pct": defaults["per_trade_risk_pct"],
+            "min_lot_risk_pct": defaults["min_lot_risk_pct"],
             "min_confidence": defaults["min_confidence"],
             "terms": defaults["terms"],
             "symbols": defaults["symbols"],
@@ -115,6 +118,13 @@ async def get_or_create_settings(db: SupabaseDB, user_id: str) -> dict:
         }
         attempts = [
             row,
+            {k: v for k, v in row.items() if k != "min_lot_risk_pct"},
+            {k: v for k, v in row.items()
+             if k not in ("min_lot_risk_pct", "symbols")},
+            {k: v for k, v in row.items()
+             if k not in ("min_lot_risk_pct", "terms")},
+            {k: v for k, v in row.items()
+             if k not in ("min_lot_risk_pct", "symbols", "terms")},
             {k: v for k, v in row.items() if k != "symbols"},
             {k: v for k, v in row.items() if k != "terms"},
             {k: v for k, v in row.items() if k not in ("symbols", "terms")},
@@ -144,6 +154,7 @@ async def update_settings(db: SupabaseDB, user_id: str, data: AutoTradeSettings)
         "route": data.route,
         "markets": markets,
         "per_trade_risk_pct": data.per_trade_risk_pct,
+        "min_lot_risk_pct": data.min_lot_risk_pct,
         "min_confidence": data.min_confidence,
         "terms": terms,
         "symbols": normalize_symbols(data.symbols),
@@ -151,6 +162,13 @@ async def update_settings(db: SupabaseDB, user_id: str, data: AutoTradeSettings)
     }
     attempts = [
         changes,
+        {k: v for k, v in changes.items() if k != "min_lot_risk_pct"},
+        {k: v for k, v in changes.items()
+         if k not in ("min_lot_risk_pct", "symbols")},
+        {k: v for k, v in changes.items()
+         if k not in ("min_lot_risk_pct", "terms")},
+        {k: v for k, v in changes.items()
+         if k not in ("min_lot_risk_pct", "symbols", "terms")},
         {k: v for k, v in changes.items() if k != "symbols"},
         {k: v for k, v in changes.items() if k != "terms"},
         {k: v for k, v in changes.items() if k not in ("symbols", "terms")},
@@ -172,6 +190,7 @@ def _view_settings(s: dict) -> dict:
         "route": s.get("route") or "paper",
         "markets": [m for m in markets if m in MARKETS],
         "per_trade_risk_pct": float(s["per_trade_risk_pct"]) if s.get("per_trade_risk_pct") is not None else 1.0,
+        "min_lot_risk_pct": float(s["min_lot_risk_pct"]) if s.get("min_lot_risk_pct") is not None else 50.0,
         "min_confidence": float(s["min_confidence"]) if s.get("min_confidence") is not None else 0.0,
         "terms": signal_terms.normalize_terms(s.get("terms")),
         "symbols": normalize_symbols(s.get("symbols")),
@@ -439,7 +458,18 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
             # venue's real equity, never the fixed platform baseline. Paper
             # routing uses the paper connection's balance when it can be read
             # and falls back to the demo baseline otherwise.
-            broker_value = await broker_account_value(conn) if conn is not None else None
+            stop_val = float(stop) if stop and float(stop) > 0 else None
+            target_val = float(target) if target and float(target) > 0 else None
+            adapter = (order_executor.get_adapter(conn.get("exchange"))
+                       if conn is not None else None)
+            is_mt5 = bool(conn is not None and adapter is not None
+                          and getattr(adapter, "needs_server", False))
+            snapshot = await broker_account_snapshot(conn) if is_mt5 else None
+            broker_value = None
+            if snapshot and float(snapshot.get("equity") or 0) > 0:
+                broker_value = float(snapshot["equity"])
+            elif conn is not None:
+                broker_value = await broker_account_value(conn)
             if route == "live" and conn is not None and broker_value is None:
                 await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
                            route=route, reason="could not read live account equity")
@@ -451,27 +481,147 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
             account_value = float(status.get("account_value") or 0)
             pos_size_pct = status.get("limits", {}).get("max_position_size_pct", 10.0)
             exposure_budget = risk_service.remaining_exposure(status)
-            if exposure_budget <= 0:
-                await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
-                           route=route, reason="aggregate exposure limit reached")
-                continue
-            qty = _size_trade(
-                signal, account_value, s.get("per_trade_risk_pct"), pos_size_pct, price,
-                remaining_exposure=exposure_budget,
-            )
-            if not qty:
-                await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
-                           route=route, reason="could not size position from signal")
-                continue
 
-            # User-level risk gate (kill switch, position/trade counts, exposure).
-            allowed, reason = await risk_service.pre_trade_check(
-                db, s["user_id"], market, qty, price, status=status
-            )
-            if not allowed:
-                await _log(db, user_id=s["user_id"], signal=signal, status="rejected",
-                           quantity=qty, entry_price=price, route=route, reason=reason)
-                continue
+            qty = None
+            stop_for_order = stop_val
+            target_for_order = target_val
+            min_lot_mode = False
+            sizing_note = None
+
+            if is_mt5:
+                normal_qty = None
+                if exposure_budget > 0:
+                    normal_qty = _size_trade(
+                        signal, account_value, s.get("per_trade_risk_pct"),
+                        pos_size_pct, price, remaining_exposure=exposure_budget,
+                    )
+                size_fn = getattr(adapter, "size_order", None)
+                api_key, api_secret = order_executor.creds(conn)
+
+                if normal_qty and stop_val and callable(size_fn):
+                    try:
+                        sized = await asyncio.to_thread(
+                            size_fn, api_key, api_secret, conn.get("is_paper"),
+                            symbol=signal.get("symbol"), side=side,
+                            stop_loss=float(stop_val), take_profit=target_val,
+                            quantity_units=float(normal_qty),
+                        )
+                    except Exception as e:
+                        await _log(db, user_id=s["user_id"], signal=signal, status="error",
+                                   route=route, reason=f"broker sizing failed: {str(e)[:200]}")
+                        continue
+                    if sized.get("feasible"):
+                        qty = float(sized.get("units") or normal_qty)
+                    else:
+                        why = str(sized.get("reason") or sized.get("detail") or "not feasible")
+                        if not ("minimum" in why.lower() or "below" in why.lower()):
+                            await _log(db, user_id=s["user_id"], signal=signal,
+                                       status="skipped", quantity=normal_qty,
+                                       entry_price=price, route=route, reason=why[:300])
+                            continue
+                elif normal_qty:
+                    qty = normal_qty
+
+                if qty is None and stop_val and callable(size_fn):
+                    risk_pct = float(
+                        s["min_lot_risk_pct"] if s.get("min_lot_risk_pct") is not None
+                        else 50.0
+                    )
+                    risk_cap = max(account_value, 0.0) * risk_pct / 100.0
+                    if risk_cap <= 0:
+                        await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                                   route=route,
+                                   reason="account value too small for the broker minimum lot")
+                        continue
+                    try:
+                        sized = await asyncio.to_thread(
+                            size_fn, api_key, api_secret, conn.get("is_paper"),
+                            symbol=signal.get("symbol"), side=side,
+                            stop_loss=float(stop_val), take_profit=target_val,
+                            risk_amount=risk_cap,
+                        )
+                    except Exception as e:
+                        await _log(db, user_id=s["user_id"], signal=signal, status="error",
+                                   route=route, reason=f"min-lot sizing failed: {str(e)[:200]}")
+                        continue
+                    if not sized.get("feasible"):
+                        await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                                   route=route, reason=str(
+                                       sized.get("reason") or sized.get("detail")
+                                       or "minimum lot not feasible"
+                                   )[:300])
+                        continue
+                    expected_loss = float(sized.get("expected_loss") or 0)
+                    margin_required = sized.get("margin_required")
+                    margin_free = (snapshot.get("margin_free")
+                                   if snapshot else sized.get("margin_free"))
+                    broker_open = (int(snapshot.get("open_trade_count") or 0)
+                                   if snapshot else 0)
+                    allowed, reason = risk_service.pre_trade_check_min_lot(
+                        status, expected_loss, risk_cap,
+                        margin_required=margin_required, margin_free=margin_free,
+                        broker_open_positions=broker_open,
+                    )
+                    if not allowed:
+                        await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                                   quantity=float(sized.get("units") or 0) or None,
+                                   entry_price=price, route=route, reason=reason)
+                        continue
+                    qty = float(sized.get("units") or 0)
+                    if qty <= 0:
+                        await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                                   route=route, reason="broker returned zero units for minimum lot")
+                        continue
+                    adjusted_stop = sized.get("stop_loss")
+                    stop_for_order = (float(adjusted_stop) if adjusted_stop
+                                      else float(stop_val))
+                    tp_adjusted = sized.get("take_profit")
+                    target_for_order = (float(tp_adjusted) if tp_adjusted
+                                        else target_val)
+                    min_lot_mode = True
+                    lots = float(sized.get("lots") or 0)
+                    sizing_note = (
+                        f"min-lot mode: {lots:g} lots, loss at stop ${expected_loss:.2f} "
+                        f"(cap ${risk_cap:.2f} / {risk_pct:g}%)"
+                    )
+                    if abs(stop_for_order - float(stop_val)) > 1e-12:
+                        sizing_note += f", stop {float(stop_val):g}->{stop_for_order:g}"
+                    if margin_required is not None:
+                        sizing_note += f", margin ${float(margin_required):.2f}"
+
+                if qty is None:
+                    if exposure_budget <= 0 and not (stop_val and callable(size_fn)):
+                        reason = "aggregate exposure limit reached"
+                    elif stop_val and not callable(size_fn):
+                        reason = "bridge does not support sizing checks - update the MT5 bridge"
+                    else:
+                        reason = "could not size position from signal"
+                    await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                               route=route, reason=reason)
+                    continue
+            else:
+                if exposure_budget <= 0:
+                    await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                               route=route, reason="aggregate exposure limit reached")
+                    continue
+                qty = _size_trade(
+                    signal, account_value, s.get("per_trade_risk_pct"), pos_size_pct, price,
+                    remaining_exposure=exposure_budget,
+                )
+                if not qty:
+                    await _log(db, user_id=s["user_id"], signal=signal, status="skipped",
+                               route=route, reason="could not size position from signal")
+                    continue
+
+            if not min_lot_mode:
+                # User-level risk gate (kill switch, position/trade counts, exposure).
+                allowed, reason = await risk_service.pre_trade_check(
+                    db, s["user_id"], market, qty, price, status=status
+                )
+                if not allowed:
+                    await _log(db, user_id=s["user_id"], signal=signal, status="rejected",
+                               quantity=qty, entry_price=price, route=route, reason=reason)
+                    continue
 
             # Atomically claim (user, signal) before touching the broker. The unique
             # ledger row is the lock: a concurrent scan that already claimed it makes
@@ -485,8 +635,11 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
 
             # Central engine (cross-market kill switch, drawdown, correlation).
             # Demo/paper trades must not touch the live central ledger, otherwise
-            # simulated P&L or positions could trip the live kill switch.
-            if demo_ledger:
+            # simulated P&L or positions could trip the live kill switch. The
+            # min-lot fallback bypasses the platform's notional percentages (its
+            # state is sized to a $100k baseline, not a small live account);
+            # per-user one-position / daily-loss / margin gates still apply.
+            if demo_ledger or min_lot_mode:
                 decision = None
             else:
                 decision = await asyncio.to_thread(
@@ -502,8 +655,8 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                 db, user=user, symbol=signal.get("symbol"), market=market,
                 side=(signal.get("direction") or "buy"), quantity=qty,
                 entry_price=float(price), route=route, conn=conn,
-                stop_loss=float(stop) if stop and float(stop) > 0 else None,
-                take_profit=float(target) if target and float(target) > 0 else None,
+                stop_loss=stop_for_order,
+                take_profit=target_for_order,
                 strategy=f"auto:{signal.get('strategy') or 'ai'}", signal_id=signal.get("id"),
             )
             if result.get("status") != "filled":
@@ -511,8 +664,11 @@ async def execute_for_signal(db: SupabaseDB, signal: dict, settings_rows: list[d
                               reason=result.get("detail") or "order failed")
                 continue
 
+            placed_reason = result.get("warning") or sizing_note or "ok"
+            if result.get("warning") and sizing_note:
+                placed_reason = f"{result['warning']}; {sizing_note}"
             await _finish(db, claim_id, status="placed",
-                          reason=result.get("warning") or "ok",
+                          reason=placed_reason,
                           trade_id=result.get("trade_id"))
             await _notify(db, user, signal, result, route)
         except Exception as e:  # never let one user's failure break the scan

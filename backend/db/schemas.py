@@ -176,6 +176,7 @@ class AutoTradeSettings(BaseModel):
     route: str = Field("paper", pattern="^(paper|live)$")
     markets: list[str] = Field(default_factory=lambda: ["forex", "crypto", "stock", "commodity"])
     per_trade_risk_pct: float = Field(1.0, ge=0.1, le=10.0)
+    min_lot_risk_pct: float = Field(50.0, ge=0.1, le=50.0)
     min_confidence: float = Field(0.0, ge=0.0, le=1.0)
     terms: list[str] = Field(default_factory=list)
     symbols: list[str] = Field(default_factory=list, max_length=200)

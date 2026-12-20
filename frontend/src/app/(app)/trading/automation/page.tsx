@@ -12,8 +12,10 @@ import { useAuth } from "@/lib/auth";
 import { INSTRUMENTS } from "@/lib/instruments";
 import type {
   AutoTradeLogEntry,
+  AutoTradeReadiness,
   AutoTradeSettings,
   BrokerAccountsOverview,
+  RiskLimits,
 } from "@/lib/types";
 
 const MARKET_CHIPS = [
@@ -75,6 +77,18 @@ function pairKey(symbol: string) {
   return symbol.toUpperCase().replace(/[/\s-]/g, "");
 }
 
+function timeAgo(iso: string) {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const seconds = Math.max(1, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
 function money(value: number | null | undefined, currency = "USD") {
   if (value === null || value === undefined) return "-";
   if (!currency || currency === "MIXED") {
@@ -109,6 +123,7 @@ export default function AutoTradePage() {
   const [adapters, setAdapters] = useState<AdapterMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingLimits, setSavingLimits] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -122,18 +137,23 @@ export default function AutoTradePage() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectNotice, setConnectNotice] = useState<string | null>(null);
   const [riskInput, setRiskInput] = useState("");
+  const [minLotInput, setMinLotInput] = useState("");
   const [confInput, setConfInput] = useState("");
+  const [readiness, setReadiness] = useState<AutoTradeReadiness | null>(null);
+  const [limits, setLimits] = useState<RiskLimits | null>(null);
 
   const refresh = useCallback(async () => {
     if (!token) return;
     try {
-      const [s, l, h, acc, conns, meta] = await Promise.all([
+      const [s, l, h, acc, conns, meta, ready, lim] = await Promise.all([
         api<AutoTradeSettings>("/api/auto-trade/settings", { token }),
         api<{ entries: AutoTradeLogEntry[] }>("/api/auto-trade/log?limit=50", { token }),
         api<HealthPayload>("/api/health", { timeoutMs: 8000 }).catch(() => null),
         api<BrokerAccountsOverview>("/api/portfolio/accounts", { token }).catch(() => null),
         api<ExchangeConn[]>("/api/exchanges", { token }).catch(() => []),
         api<AdapterMeta[]>("/api/exchanges/meta", { token }).catch(() => []),
+        api<AutoTradeReadiness>("/api/auto-trade/readiness", { token }).catch(() => null),
+        api<RiskLimits>("/api/risk/limits?is_demo=false", { token }).catch(() => null),
       ]);
       const connList = conns ?? [];
       const metaList = meta ?? [];
@@ -146,6 +166,8 @@ export default function AutoTradePage() {
       setAccounts(acc);
       setConnections(connList);
       setAdapters(metaList);
+      setReadiness(ready);
+      setLimits(lim);
       setMt5Broker((current) =>
         available.some((a) => a.name === current) ? current : available[0]?.name ?? ""
       );
@@ -167,6 +189,7 @@ export default function AutoTradePage() {
   useEffect(() => {
     if (!settings) return;
     setRiskInput(String(settings.per_trade_risk_pct));
+    setMinLotInput(String(settings.min_lot_risk_pct ?? 50));
     setConfInput(String(settings.min_confidence));
   }, [settings]);
 
@@ -182,10 +205,35 @@ export default function AutoTradePage() {
         body: JSON.stringify(next),
       }));
       setNotice(next.enabled ? "Auto-Trade enabled - the AI will act on the next market scan" : "Auto-Trade disabled");
+      void refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save settings");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function applySmallAccountLimits() {
+    if (!token) return;
+    setSavingLimits(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api<RiskLimits>("/api/risk/limits", {
+        method: "PUT",
+        token,
+        body: JSON.stringify({
+          max_daily_loss_pct: 50,
+          max_positions: 1,
+          max_daily_trades: 1,
+        }),
+      });
+      setNotice("Small-account risk limits applied: one open position, one trade per day, 50% daily loss cap");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update risk limits");
+    } finally {
+      setSavingLimits(false);
     }
   }
 
@@ -311,6 +359,18 @@ export default function AutoTradePage() {
   const trimmed = settings
     ? settings.markets.map((m) => MARKET_CHIPS.find((c) => c.market === m)?.label ?? m)
     : [];
+  const latestByMarket = useMemo(() => {
+    const byMarket = new Map<string, AutoTradeLogEntry>();
+    for (const entry of log) {
+      if (!byMarket.has(entry.market)) byMarket.set(entry.market, entry);
+    }
+    const preferred = ["forex", "commodity", "crypto", "stock"];
+    const keys = [
+      ...preferred.filter((m) => byMarket.has(m)),
+      ...Array.from(byMarket.keys()).filter((m) => !preferred.includes(m)),
+    ];
+    return keys.map((market) => byMarket.get(market)!);
+  }, [log]);
 
   return (
     <div className="space-y-6">
@@ -478,6 +538,130 @@ export default function AutoTradePage() {
         <StatCard label="Markets" value={trimmed.length ? trimmed.join(" · ") : "None"} />
       </div>
 
+      {settings && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>Small-account readiness</CardTitle>
+                {readiness && (
+                  <Badge
+                    variant={readiness.connections.some(
+                      (c) => !c.is_paper && c.feasible
+                    ) ? "green" : "yellow"}
+                  >
+                    {readiness.connections.length
+                      ? `${readiness.connections.filter((c) => c.feasible).length} of ${readiness.connections.length} feasible`
+                      : "No MT5 accounts"}
+                  </Badge>
+                )}
+              </div>
+            </CardHeader>
+            {readiness ? (
+              <div className="space-y-3">
+                <p className="text-xs text-text-muted">
+                  Preview only - no order is sent. Shows the broker minimum lot for{" "}
+                  {readiness.symbol} {readiness.side.toUpperCase()} with a {readiness.stop_pips}-pip
+                  stop, using a {readiness.min_lot_risk_pct}% equity cap.
+                </p>
+                {(readiness.connections ?? []).length === 0 ? (
+                  <p className="text-sm text-text-muted">
+                    Connect an MT5 account to preview minimum-lot sizing and margin.
+                  </p>
+                ) : (
+                  readiness.connections.map((c) => (
+                    <div key={c.connection_id} className="rounded-lg border border-border bg-bg-tertiary p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">
+                          {c.exchange.toUpperCase()} · {c.is_paper ? "Demo" : "Live"} · {c.currency ?? "USD"}
+                        </span>
+                        <Badge variant={c.feasible ? "green" : "yellow"}>
+                          {c.feasible ? "Min lot fits" : "Not feasible"}
+                        </Badge>
+                      </div>
+                      {c.feasible ? (
+                        <p className="mt-1 text-xs text-text-secondary">
+                          Equity {money(c.equity, c.currency)} · cap {money(c.risk_cap, c.currency)} ·{" "}
+                          {c.lots ?? "-"} lots · loss at stop {money(c.expected_loss, c.currency)} · margin{" "}
+                          {money(c.margin_required, c.currency)}
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs text-yellow">{c.reason || "Preview unavailable"}</p>
+                      )}
+                    </div>
+                  ))
+                )}
+                <p className="text-xs text-text-muted">
+                  The fallback only runs when normal sizing is below the broker minimum lot. It never
+                  upsizes above that minimum, and it tightens the stop if the minimum-lot loss exceeds
+                  the cap.
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm text-text-muted">Preparing broker readiness preview...</p>
+            )}
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>Risk limits</CardTitle>
+                <Badge variant={limits?.kill_switch_active ? "red" : "green"}>
+                  {limits?.kill_switch_active ? "KILL SWITCH ON" : "Active"}
+                </Badge>
+              </div>
+            </CardHeader>
+            {limits ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Max daily loss</p>
+                    <p className="font-mono">{limits.max_daily_loss_pct}%</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Daily trades</p>
+                    <p className="font-mono">{limits.trades_today ?? 0} / {limits.max_daily_trades}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Open positions</p>
+                    <p className="font-mono">{limits.open_positions ?? 0} / {limits.max_positions}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-text-muted">Max position size</p>
+                    <p className="font-mono">{limits.max_position_size_pct}%</p>
+                  </div>
+                </div>
+                <p className="text-xs text-text-muted">
+                  Min-lot mode enforces one open position at a time and stops after the daily loss or
+                  daily trade limit. Live risk limits apply to the live ledger.
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  disabled={savingLimits || (
+                    Number(limits.max_daily_loss_pct) === 50
+                    && Number(limits.max_positions) === 1
+                    && Number(limits.max_daily_trades) === 1
+                  )}
+                  onClick={applySmallAccountLimits}
+                >
+                  {savingLimits
+                    ? "Saving limits..."
+                    : Number(limits.max_daily_loss_pct) === 50
+                      && Number(limits.max_positions) === 1
+                      && Number(limits.max_daily_trades) === 1
+                      ? "Small-account limits applied"
+                      : "Apply small-account limits (1 open · 1 trade/day · 50% loss)"}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-sm text-text-muted">Could not load risk limits.</p>
+            )}
+          </Card>
+        </div>
+      )}
+
       {loading ? (
         <Card><p className="text-sm text-text-muted">Loading...</p></Card>
       ) : settings ? (
@@ -545,6 +729,27 @@ export default function AutoTradePage() {
                   disabled={saving}
                 />
                 <Input
+                  label="Min-lot risk cap (% of equity)"
+                  type="number"
+                  min="0.1"
+                  max="50"
+                  step="0.5"
+                  value={minLotInput}
+                  onChange={(e) => setMinLotInput(e.target.value)}
+                  onBlur={() => {
+                    const v = Math.max(0.1, Math.min(50, Number(minLotInput) || 50));
+                    setMinLotInput(String(v));
+                    if (v !== settings.min_lot_risk_pct) {
+                      save({ ...settings, min_lot_risk_pct: v });
+                    }
+                  }}
+                  disabled={saving}
+                />
+                <p className="text-xs text-text-muted -mt-2">
+                  Used only when normal sizing is below the broker minimum lot. Default 50% (half the
+                  account) caps the loss at the tightened stop; the order never exceeds the minimum lot.
+                </p>
+                <Input
                   label="Min confidence"
                   type="number"
                   min="0"
@@ -562,6 +767,38 @@ export default function AutoTradePage() {
                   disabled={saving}
                 />
               </div>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Latest attempt by market</CardTitle>
+              </CardHeader>
+              {latestByMarket.length === 0 ? (
+                <p className="text-sm text-text-muted">
+                  No auto-trade attempts logged yet. The next scan that produces a signal will appear here,
+                  including any skip reason.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {latestByMarket.map((entry) => (
+                    <div key={entry.market} className="rounded-lg border border-border bg-bg-tertiary p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium capitalize">{entry.market}</span>
+                        <Badge variant={STATUS_VARIANT[entry.status] ?? "gray"}>
+                          {entry.status.toUpperCase()}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-text-secondary">
+                        {entry.direction.toUpperCase()} {entry.symbol} · {entry.route} route ·{" "}
+                        {timeAgo(entry.created_at)}
+                      </p>
+                      {entry.reason && entry.reason !== "ok" && (
+                        <p className="mt-1 text-xs text-text-muted">{entry.reason}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </Card>
 
             <Card>

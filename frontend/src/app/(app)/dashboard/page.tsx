@@ -126,6 +126,8 @@ export default function OverviewPage() {
   const [tab, setTab] = useState<"summary" | "connections">("summary");
   const [mode, setMode] = useState<Mode>("demo");
   const modeTouched = useRef(false);
+  const routeRef = useRef<"paper" | "live" | null>(null);
+  const [autoRoute, setAutoRoute] = useState<"paper" | "live" | null>(null);
   const [snaps, setSnaps] = useState<Record<string, SnapshotState>>({});
   const autoFetched = useRef(false);
 
@@ -168,7 +170,7 @@ export default function OverviewPage() {
     try {
       const data = await api<BrokerAccountsOverview>("/api/portfolio/accounts", { token });
       setAccounts(data);
-      if (!modeTouched.current) {
+      if (!modeTouched.current && routeRef.current === null) {
         setMode(data.accounts.length > 0 ? "live" : "demo");
       }
     } catch {
@@ -190,6 +192,16 @@ export default function OverviewPage() {
 
   useEffect(() => {
     if (!token) return;
+    routeRef.current = null;
+    api<{ route: "paper" | "live" }>("/api/auto-trade/settings", { token })
+      .then((s) => {
+        routeRef.current = s.route;
+        setAutoRoute(s.route);
+        if (!modeTouched.current) {
+          setMode(s.route === "live" ? "live" : "demo");
+        }
+      })
+      .catch(() => {});
     api<{ entries: AutoTradeEntry[] }>("/api/auto-trade/log?limit=5", { token })
       .then((res) => setTrades(res.entries ?? []))
       .catch(() => {})
@@ -362,6 +374,29 @@ export default function OverviewPage() {
           </div>
         )}
       </div>
+
+      {tab === "summary" && autoRoute && (
+        <Card className={autoRoute === "live" ? "border-green/40 bg-green/10" : "border-yellow/40 bg-yellow-dim"}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${autoRoute === "live" ? "bg-green" : "bg-yellow"}`} />
+              <div>
+                <p className="text-sm font-medium text-text-primary">
+                  Auto-trade route: {autoRoute === "live" ? "Live (broker)" : "Paper (demo)"}
+                </p>
+                <p className="mt-1 text-xs text-text-secondary">
+                  {autoRoute === "live"
+                    ? "AI orders use live broker connections only. Demo connections are never touched."
+                    : "AI orders stay on the paper ledger and never use live broker connections. Switch the route in Automation to trade live."}
+                </p>
+              </div>
+            </div>
+            <Link href="/trading/automation" className="text-xs text-green underline">
+              Manage route
+            </Link>
+          </div>
+        </Card>
+      )}
 
       {tab === "connections" ? (
         <Card>

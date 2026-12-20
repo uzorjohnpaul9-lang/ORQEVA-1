@@ -204,6 +204,43 @@ async def pre_trade_check(db: SupabaseDB, user_id: str, market: str,
     return True, "OK"
 
 
+def pre_trade_check_min_lot(status: dict, expected_loss: float, risk_cap: float,
+                            margin_required: float | None = None,
+                            margin_free: float | None = None,
+                            broker_open_positions: int = 0) -> tuple[bool, str]:
+    """Gate for the minimum-lot small-account mode.
+
+    Notional/exposure percentages are meaningless when a $10 account must hold
+    the broker's 0.01-lot minimum, so this gate deliberately checks only:
+    kill switch, one-position-at-a-time, daily loss/trade limits, budgeted loss
+    at the stop, and free margin from the broker.
+    """
+    if status.get("kill_switch_active"):
+        return False, "Kill switch is active - close positions or disable it first"
+    if (int(status.get("open_positions") or 0) >= 1
+            or int(broker_open_positions or 0) >= 1):
+        return False, "One open position at a time (min-lot mode)"
+    if float(status.get("daily_loss_used_pct") or 0) >= 100:
+        return False, f"Daily loss limit hit (${status.get('daily_loss_limit')})"
+    max_daily_trades = int(status.get("max_daily_trades") or 20)
+    if int(status.get("trades_today") or 0) >= max_daily_trades:
+        return False, f"Daily trade limit reached ({max_daily_trades} trades today)"
+    if float(status.get("account_value") or 0) <= 0:
+        return False, "Account value is exhausted - close positions before trading again"
+    if expected_loss is None or float(expected_loss) > float(risk_cap) + 1e-9:
+        return False, (
+            f"Loss at stop (${float(expected_loss or 0):.2f}) exceeds the "
+            f"${float(risk_cap):.2f} small-account budget"
+        )
+    if margin_required is not None and margin_free is not None:
+        if float(margin_required) > float(margin_free) * 0.9 + 1e-9:
+            return False, (
+                f"Free margin ${float(margin_free):.2f} cannot cover required "
+                f"margin ${float(margin_required):.2f}"
+            )
+    return True, "OK"
+
+
 async def update_limits(db: SupabaseDB, user_id: str,
                         max_daily_loss_pct: float | None = None,
                         max_positions: int | None = None,
