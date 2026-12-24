@@ -99,6 +99,15 @@ def _snapshot_row(conn: dict, snapshot: dict) -> dict:
     }
 
 
+def _is_auth_failure(detail: str) -> bool:
+    text = (detail or "").lower()
+    return (
+        "authorization failed" in text
+        or "login failed" in text
+        or "invalid account" in text
+    )
+
+
 async def capture_connection(db: SupabaseDB, conn: dict) -> dict | None:
     """Read and persist one connection's account snapshot, or None on failure."""
     adapter = get_adapter(conn.get("exchange"))
@@ -116,7 +125,24 @@ async def capture_connection(db: SupabaseDB, conn: dict) -> dict | None:
     try:
         snapshot = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=_timeout())
     except Exception as e:
-        log.debug("account snapshot failed for %s: %s", conn.get("id"), str(e)[:160])
+        detail = str(e)[:300]
+        log.warning("account snapshot failed for %s: %s", conn.get("id"), detail[:160])
+        if _is_auth_failure(detail):
+            # Wrong/expired broker password: stop hammering the shared MT5
+            # terminal with failing logins (each one leaves it unauthorized
+            # for every other account). Reconnecting reactivates it.
+            try:
+                await db.update(
+                    EXCHANGE_CONNECTIONS,
+                    {"is_active": False, "last_checked": now_iso()},
+                    where={"id": conn.get("id")},
+                )
+                log.warning(
+                    "deactivated connection %s after broker authorization failure - reconnect required",
+                    conn.get("id"),
+                )
+            except Exception:
+                pass
         return None
     if not isinstance(snapshot, dict):
         return None

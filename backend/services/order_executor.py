@@ -4,6 +4,7 @@ Keeps the risk -> broker -> save-trade -> central-engine sequence in one place s
 auto-trader and a hand-placed order can never drift apart.
 """
 import asyncio
+import logging
 import os
 import time
 
@@ -15,6 +16,8 @@ from backend.services import telegram_service
 from backend.services import notification_service as notif_service
 from backend.api.risk import central
 from engines.engine_config import is_global_stock_symbol
+
+log = logging.getLogger("order_executor")
 
 
 def protection_placed_requested(protective: str | None, stop_loss: float | None,
@@ -113,7 +116,11 @@ async def broker_account_snapshot(conn: dict | None, ttl: float | None = None) -
     def fetch() -> dict | None:
         try:
             return adapter.account(api_key, api_secret, conn.get("is_paper"))
-        except Exception:
+        except Exception as e:
+            log.warning(
+                "broker account snapshot failed for %s (%s): %s",
+                conn.get("id"), conn.get("exchange"), str(e)[:200],
+            )
             return None
 
     snapshot = await asyncio.to_thread(fetch)
@@ -156,11 +163,18 @@ async def broker_account_value(conn: dict | None, ttl: float | None = None) -> f
     def fetch() -> dict | None:
         try:
             return adapter.account(api_key, api_secret, conn.get("is_paper"))
-        except Exception:
+        except Exception as e:
+            log.warning(
+                "broker account equity read failed for %s (%s): %s",
+                conn.get("id"), conn.get("exchange"), str(e)[:200],
+            )
             return None
 
     snapshot = await asyncio.to_thread(fetch)
     if not snapshot:
+        # Negative-cache the failure for this TTL so a scan with many signals
+        # does not hammer the bridge (and the shared MT5 terminal) per signal.
+        _account_cache[cache_key] = (now, None)
         return None
     for field in ("equity", "balance"):
         try:

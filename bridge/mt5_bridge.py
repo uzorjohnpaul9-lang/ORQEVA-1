@@ -19,6 +19,7 @@ import hmac
 import logging
 import math
 import os
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -259,6 +260,42 @@ def _load_mt5() -> Any:
     return mt5
 
 
+def _ensure_algo_trading(mt: Any) -> None:
+    """Re-enable Algo Trading after an API-driven account switch.
+
+    Every mt5.initialize(login=...) / mt5.login() switch resets the
+    terminal's Algo Trading button to off (trade_allowed=False), and every
+    order is then rejected [10027]. The startup-config switch only helps
+    the resident GUI account. So when the flag is off, run the GUI helper
+    subprocess (deploy/enable-algo-trading.py) which clicks the toolbar
+    button in the interactive session. Best-effort: failures are logged
+    and _assert_trading_allowed still guards order placement.
+    """
+    try:
+        ti = mt.terminal_info()
+    except Exception:
+        return
+    if ti is None or getattr(ti, "trade_allowed", True) is True:
+        return
+    if getattr(ti, "tradeapi_disabled", False) is True:
+        return  # different problem; _assert_trading_allowed reports it
+    helper = Path(__file__).resolve().parent.parent / "deploy" / "enable-algo-trading.py"
+    if not helper.exists():
+        log.warning("Algo Trading off and helper missing: %s", helper)
+        return
+    try:
+        import subprocess
+
+        proc = subprocess.run(
+            [sys.executable, str(helper)],
+            capture_output=True, text=True, timeout=45,
+        )
+        tail = (proc.stdout or "").strip().splitlines()
+        log.info("enable-algo-trading helper exit=%s %s", proc.returncode, tail[-1] if tail else "")
+    except Exception as e:  # noqa: BLE001 - best-effort only
+        log.warning("enable-algo-trading helper failed: %s", str(e)[:200])
+
+
 @contextmanager
 def terminal_session(login: str, password: str, server: str):
     mt = _load_mt5()
@@ -292,6 +329,7 @@ def terminal_session(login: str, password: str, server: str):
             # needed to perform a login. Reuse the signed-in session whenever
             # the account already matches, even if the typed server differs.
             if current == login_int:
+                _ensure_algo_trading(mt)
                 try:
                     yield mt
                 finally:
@@ -306,6 +344,7 @@ def terminal_session(login: str, password: str, server: str):
                 "log in once, and enable Tools > Options > Expert Advisors > "
                 "Allow algorithmic trading."
             )
+        _ensure_algo_trading(mt)
         try:
             yield mt
         finally:
@@ -327,6 +366,8 @@ def _account_payload(mt: Any) -> dict[str, Any]:
         "equity": float(getattr(info, "equity", 0) or 0),
         "margin_free": float(getattr(info, "margin_free", 0) or 0),
         "leverage": int(getattr(info, "leverage", 0) or 0),
+        "trade_allowed": bool(getattr(info, "trade_allowed", True)),
+        "trade_expert": bool(getattr(info, "trade_expert", True)),
         "trade_mode": {0: "demo", 1: "contest", 2: "real"}.get(mode, "unknown"),
         "open_positions": int(mt.positions_total() or 0),
     }
@@ -560,7 +601,46 @@ def _size_order(mt: Any, body: SizeBody) -> dict[str, Any]:
                    expected_profit, margin, feasible, reason)
 
 
+def _assert_trading_allowed(mt: Any) -> None:
+    """Fail fast with an actionable message instead of a cryptic [10027].
+
+    MT5 rejects every order with TRADE_RETCODE_CLIENT_DISABLES_AT (10027,
+    "AutoTrading disabled by client") when the terminal's Algo Trading
+    button is off, when external-API trading is disabled in terminal
+    options, or when the account itself forbids expert trading.
+    """
+    try:
+        ti = mt.terminal_info()
+    except Exception:
+        ti = None
+    if ti is not None:
+        if getattr(ti, "tradeapi_disabled", False) is True:
+            raise BridgeError(
+                "MT5 external-API trading is disabled in the terminal "
+                "(Tools > Options > Expert Advisors) - enable automated "
+                "trading via external API, otherwise orders are rejected [10027]"
+            )
+        if getattr(ti, "trade_allowed", True) is False:
+            raise BridgeError(
+                "MT5 AutoTrading is disabled in the terminal - click the "
+                "Algo Trading toolbar button until it is green and enable "
+                "Tools > Options > Expert Advisors > Allow algorithmic "
+                "trading, otherwise orders are rejected [10027]"
+            )
+    try:
+        ai = mt.account_info()
+    except Exception:
+        ai = None
+    if ai is not None and getattr(ai, "trade_expert", True) is False:
+        raise BridgeError(
+            "MT5 account does not allow expert (algo) trading "
+            "(trade_expert=false) - use the trading password, not the "
+            "investor password"
+        )
+
+
 def _send_order(mt: Any, body: OrderBody) -> dict[str, Any]:
+    _assert_trading_allowed(mt)
     suffix = os.getenv("MT5_SYMBOL_SUFFIX", "m")
     magic = int(os.getenv("MT5_MAGIC", "20261021"))
     deviation = int(os.getenv("MT5_DEVIATION", "20"))
@@ -642,6 +722,7 @@ def _send_order(mt: Any, body: OrderBody) -> dict[str, Any]:
 
 
 def _close_positions(mt: Any, body: CloseBody) -> dict[str, Any]:
+    _assert_trading_allowed(mt)
     suffix = os.getenv("MT5_SYMBOL_SUFFIX", "m")
     magic = int(os.getenv("MT5_MAGIC", "20261021"))
     deviation = int(os.getenv("MT5_DEVIATION", "20"))

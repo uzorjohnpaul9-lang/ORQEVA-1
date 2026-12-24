@@ -64,8 +64,15 @@ function Test-Bridge {
 function Start-Mt5 {
     if (Get-Process terminal64 -ErrorAction SilentlyContinue) { return }
     if (-not (Test-Path $mt5Path)) { Log "MT5 not installed at $mt5Path"; return }
-    Log "starting MT5 terminal"
-    Start-Process -FilePath $mt5Path | Out-Null
+    # Launch with a startup config so Algo Trading is ON on every start:
+    # without /config, MT5 restarts with trade_allowed=false and the broker
+    # rejects every order with [10027] "AutoTrading disabled by client".
+    $startupIni = Join-Path $RepoRoot "deploy\mt5-startup.ini"
+    if (-not (Test-Path $startupIni)) {
+        Set-Content -Path $startupIni -Value "[Experts]`r`nEnabled=1`r`nAccount=1`r`nProfile=1`r`n" -Encoding ASCII
+    }
+    Log "starting MT5 terminal (algo trading via startup config)"
+    Start-Process -FilePath $mt5Path -ArgumentList "/config:`"$startupIni`"" | Out-Null
     Start-Sleep -Seconds 10
 }
 
