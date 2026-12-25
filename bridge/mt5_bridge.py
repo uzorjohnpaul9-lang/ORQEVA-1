@@ -37,6 +37,7 @@ except Exception:  # pragma: no cover - exercised only on non-Windows hosts
     mt5 = None
 
 log = logging.getLogger("orqeva.mt5")
+log.setLevel(logging.INFO)
 
 app = FastAPI(title="ORQEVA MT5 Bridge", version="1.0.0")
 
@@ -283,6 +284,7 @@ def _ensure_algo_trading(mt: Any) -> None:
     if not helper.exists():
         log.warning("Algo Trading off and helper missing: %s", helper)
         return
+    log.warning("Algo Trading off after login; running GUI helper to re-enable")
     try:
         import subprocess
 
@@ -291,7 +293,14 @@ def _ensure_algo_trading(mt: Any) -> None:
             capture_output=True, text=True, timeout=45,
         )
         tail = (proc.stdout or "").strip().splitlines()
-        log.info("enable-algo-trading helper exit=%s %s", proc.returncode, tail[-1] if tail else "")
+        last = tail[-1] if tail else ""
+        if proc.returncode == 0:
+            log.info("enable-algo-trading helper exit=0 %s", last)
+        else:
+            log.warning(
+                "enable-algo-trading helper exit=%s %s | stderr: %s",
+                proc.returncode, last, (proc.stderr or "").strip()[:200],
+            )
     except Exception as e:  # noqa: BLE001 - best-effort only
         log.warning("enable-algo-trading helper failed: %s", str(e)[:200])
 

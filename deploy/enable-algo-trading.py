@@ -15,11 +15,26 @@ Exit 0 = Algo Trading on. Exit 1 = still off / could not confirm.
 """
 import ctypes
 from ctypes import wintypes
+from datetime import datetime
+import os
+from pathlib import Path
 import sys
 import time
 
 import MetaTrader5 as mt5
 from PIL import ImageGrab
+
+_LOG_FILE = Path(__file__).resolve().parent.parent / "logs" / "enable-algo.log"
+
+def _log(msg: str) -> None:
+    line = f"{datetime.now().isoformat(timespec='seconds')} {msg}"
+    print(line, flush=True)
+    try:
+        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_LOG_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -109,12 +124,12 @@ def icon_centroid(want_red=True):
 
 def main() -> int:
     before = trade_allowed_now()
-    print(f"trade_allowed before: {before}")
+    _log(f"trade_allowed before: {before}")
     if before is True:
         return 0
     hwnd = find_mt5()
     if not hwnd:
-        print("MT5 window not found")
+        _log("MT5 window not found")
         return 1
     rect = RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -148,17 +163,22 @@ def main() -> int:
         user32.SendInput(2, esc, ctypes.sizeof(INPUT))
         time.sleep(0.5)
 
-        target = icon_centroid(want_red=True)
-        if target is None:
-            green = icon_centroid(want_red=False)
-            print(f"red Algo icon not found (green centroid: {green})")
-            return 1
         # The clickable part of the split button is its TEXT, not the icon
         # glyph (verified empirically: icon clicks do not toggle, text
         # clicks do). Text center sits ~43px right of the icon centroid.
         # Screenshot coords are absolute screen pixels, so click there
         # directly regardless of window position.
-        tx, ty = target[0] + 43, target[1]
+        blind = os.getenv("ORQEVA_ALGO_BLIND") == "1"
+        target = None if blind else icon_centroid(want_red=True)
+        if target is not None:
+            tx, ty = target[0] + 43, target[1]
+        else:
+            green = icon_centroid(want_red=False)
+            _log(f"red Algo icon not found (green centroid: {green}); blind click fallback")
+            # Known button position relative to the (maximized) window.
+            # This path also covers disconnected RDP sessions, where the
+            # screenshot may be black but synthetic input still lands.
+            tx, ty = rect.left + 390, rect.top + 67
         # Stage the click human-style (move, pause, down, pause, up):
         # MFC toolbar buttons miss same-tick down+up batches.
         mv = (INPUT * 1)(mouse_at(tx, ty, 0x0001))  # MOUSEEVENTF_MOVE
@@ -169,14 +189,14 @@ def main() -> int:
         time.sleep(0.25)
         up = (INPUT * 1)(mouse_at(tx, ty, MOUSEEVENTF_LEFTUP))
         sent_up = user32.SendInput(1, up, ctypes.sizeof(INPUT))
-        print(f"clicked Algo text at {tx},{ty} move/down/up sent={sent_mv}/{sent_dn}/{sent_up}")
+        _log(f"clicked Algo text at {tx},{ty} move/down/up sent={sent_mv}/{sent_dn}/{sent_up}")
     finally:
         if attached:
             user32.AttachThreadInput(cur_tid, mt5_tid, False)
 
-    time.sleep(2.0)
+    time.sleep(3.0)
     after = trade_allowed_now()
-    print(f"trade_allowed after: {after}")
+    _log(f"trade_allowed after: {after}")
     return 0 if after is True else 1
 
 if __name__ == "__main__":
